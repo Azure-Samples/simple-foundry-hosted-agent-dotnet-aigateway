@@ -3,15 +3,20 @@ using Azure.Identity;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OpenAI;
-using OpenAI.Chat;
+using OpenAI.Responses;
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
 
 namespace RepoDigestAgent;
 
 internal static class DailyRepoDigestAgent
 {
-    internal const string AiGatewayTokenScope = "https://azure-api.net/aigateway/.default";
+    internal const string AiGatewayTokenScope = "https://ai.gateway.azure.com/.default";
+    internal const string AiGatewayDelegatedScope = "https://ai.gateway.azure.com/Data.All";
     private const string DefaultRepository = "microsoft/agent-framework";
     private const string DefaultGatewayModel = "gpt-latest";
     private const string DefaultToolboxName = "repo-digest-tools";
@@ -30,10 +35,11 @@ internal static class DailyRepoDigestAgent
 
     internal static AIAgent Build(
         IConfiguration configuration,
-        TokenCredential? credential = null)
+        TokenCredential? credential = null,
+        PipelineTransport? transport = null)
     {
         var repository = ConfiguredRepository(configuration);
-        return GatewayClient(configuration, credential)
+        return GatewayClient(configuration, credential, transport)
             .AsAIAgent(new ChatClientAgentOptions
             {
                 Name = "daily-repo-digest",
@@ -41,7 +47,8 @@ internal static class DailyRepoDigestAgent
                 ChatOptions = new ChatOptions
                 {
                     Instructions = Instructions(repository),
-                    MaxOutputTokens = DefaultMaxOutputTokens
+                    MaxOutputTokens = DefaultMaxOutputTokens,
+                    Reasoning = new ReasoningOptions { Effort = ReasoningEffort.Low }
                 }
             })
             .AsBuilder()
@@ -95,12 +102,11 @@ internal static class DailyRepoDigestAgent
                 "Set GITHUB_REPOSITORY in owner/repository format.");
     }
 
-    internal static ChatClient GatewayClient(
+    internal static IChatClient GatewayClient(
         IConfiguration configuration,
         TokenCredential? credential = null,
         PipelineTransport? transport = null)
     {
-        var apiKey = configuration["AZURE_AI_GATEWAY_API_KEY"];
         var options = new OpenAIClientOptions
         {
             Endpoint = new Uri(
@@ -112,15 +118,21 @@ internal static class DailyRepoDigestAgent
         }
 
         options.AddPolicy(
-            !string.IsNullOrWhiteSpace(apiKey)
-                ? new GatewayApiKeyPolicy(apiKey)
-                : new GatewayBearerTokenPolicy(credential ?? CreateAzureCredential(configuration)),
+            new GatewayBearerTokenPolicy(credential ??
+                (string.IsNullOrWhiteSpace(configuration["FOUNDRY_HOSTING_ENVIRONMENT"])
+                    ? new GatewayCliCredential()
+                    : CreateAzureCredential(configuration))),
             PipelinePosition.BeforeTransport);
 
+        // The pinned MAF helper preserves encrypted reasoning while disabling stored output.
+#pragma warning disable MAAI001
         return new OpenAIClient(
                 new ApiKeyCredential(OpenAiAuthPlaceholder),
                 options)
-            .GetChatClient(configuration["AZURE_AI_GATEWAY_MODEL"] ?? DefaultGatewayModel);
+            .GetResponsesClient()
+            .AsIChatClientWithStoredOutputDisabled(
+                configuration["AZURE_AI_GATEWAY_MODEL"] ?? DefaultGatewayModel);
+#pragma warning restore MAAI001
     }
 
     private static string RequiredValue(IConfiguration configuration, string name) =>
@@ -128,30 +140,127 @@ internal static class DailyRepoDigestAgent
             ? value
             : throw new InvalidOperationException($"Set {name}.");
 
-    private sealed class GatewayApiKeyPolicy(string apiKey) : PipelinePolicy
+    internal static ProcessStartInfo GatewayTokenCommand()
     {
-        public override void Process(
-            PipelineMessage message,
-            IReadOnlyList<PipelinePolicy> pipeline,
-            int currentIndex)
+        var startInfo = new ProcessStartInfo
         {
-            ApplyHeaders(message);
-            ProcessNext(message, pipeline, currentIndex);
+            FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "az",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        if (OperatingSystem.IsWindows())
+        {
+            startInfo.ArgumentList.Add("/d");
+            startInfo.ArgumentList.Add("/c");
+            startInfo.ArgumentList.Add("az");
         }
-
-        public override ValueTask ProcessAsync(
-            PipelineMessage message,
-            IReadOnlyList<PipelinePolicy> pipeline,
-            int currentIndex)
+        foreach (var argument in new[]
         {
-            ApplyHeaders(message);
-            return ProcessNextAsync(message, pipeline, currentIndex);
+            "account", "get-access-token", "--scope", AiGatewayDelegatedScope, "--output", "json"
+        })
+        {
+            startInfo.ArgumentList.Add(argument);
         }
+        return startInfo;
+    }
 
-        private void ApplyHeaders(PipelineMessage message)
+    private static async Task<string> ReadGatewayCliTokenAsync(CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        using var process = new Process { StartInfo = GatewayTokenCommand() };
+        try
         {
-            message.Request.Headers.Remove("Authorization");
-            message.Request.Headers.Set("Api-Key", apiKey);
+            process.Start();
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var error = process.StandardError.ReadToEndAsync(timeout.Token);
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                await error.ConfigureAwait(false);
+                var json = await output.ConfigureAwait(false);
+                if (process.ExitCode != 0)
+                {
+                    throw new AuthenticationFailedException(
+                        "Azure CLI could not acquire an AI Gateway token. Run az login --scope https://ai.gateway.azure.com/Data.All.");
+                }
+                return json;
+            }
+            catch (OperationCanceledException)
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new AuthenticationFailedException("Azure CLI AI Gateway token acquisition timed out.");
+            }
+        }
+        catch (Win32Exception)
+        {
+            throw new AuthenticationFailedException("Install Azure CLI and run az login before calling AI Gateway locally.");
+        }
+    }
+
+    internal sealed class GatewayCliCredential(
+        Func<CancellationToken, Task<string>>? readToken = null) : TokenCredential
+    {
+        private readonly SemaphoreSlim tokenLock = new(1, 1);
+        private AccessToken cachedToken;
+
+        public override AccessToken GetToken(
+            TokenRequestContext requestContext,
+            CancellationToken cancellationToken) =>
+            GetTokenAsync(requestContext, cancellationToken).AsTask().GetAwaiter().GetResult();
+
+        public override async ValueTask<AccessToken> GetTokenAsync(
+            TokenRequestContext requestContext,
+            CancellationToken cancellationToken)
+        {
+            if (requestContext.Scopes is not [AiGatewayTokenScope])
+            {
+                throw new AuthenticationFailedException("The gateway CLI credential only supports the AI Gateway scope.");
+            }
+            await tokenLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (cachedToken.ExpiresOn > DateTimeOffset.UtcNow.AddMinutes(2))
+                {
+                    return cachedToken;
+                }
+                var json = await (readToken ?? ReadGatewayCliTokenAsync)(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    using var document = JsonDocument.Parse(json);
+                    var root = document.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object ||
+                        !root.TryGetProperty("accessToken", out var token) ||
+                        token.ValueKind != JsonValueKind.String ||
+                        string.IsNullOrWhiteSpace(token.GetString()) ||
+                        !root.TryGetProperty("expires_on", out var expiresOn) ||
+                        !long.TryParse(expiresOn.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ||
+                        seconds < 0 || seconds > 253402300799)
+                    {
+                        throw new AuthenticationFailedException("Azure CLI returned an invalid AI Gateway token response.");
+                    }
+                    cachedToken = new AccessToken(token.GetString()!, DateTimeOffset.FromUnixTimeSeconds(seconds));
+                }
+                catch (JsonException)
+                {
+                    throw new AuthenticationFailedException("Azure CLI returned invalid JSON for the AI Gateway token.");
+                }
+                if (cachedToken.ExpiresOn <= DateTimeOffset.UtcNow)
+                {
+                    throw new AuthenticationFailedException("Azure CLI returned an expired AI Gateway token. Run az login.");
+                }
+                return cachedToken;
+            }
+            finally
+            {
+                tokenLock.Release();
+            }
         }
     }
 

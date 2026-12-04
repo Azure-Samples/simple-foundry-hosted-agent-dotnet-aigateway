@@ -58,8 +58,8 @@ gateway_sku="$(jq -r '
   | select(.type == "Microsoft.ApiManagement/aigateways")
   | .sku.name
 ' "$compiled_template")"
-if [ "$gateway_sku" != "Premium" ]; then
-  echo "AI Gateway must use the live RP Premium SKU." >&2
+if [ "$gateway_sku" != "Standard" ]; then
+  echo "AI Gateway must use the live RP Standard SKU." >&2
   echo "Actual: $gateway_sku" >&2
   exit 1
 fi
@@ -162,8 +162,8 @@ for setting in \
   "modelVersion 2026-09-29" \
   "secondaryModelName gpt-6-sol" \
   "secondaryModelVersion 2026-09-22" \
-  "miniModelName gpt-5.4-mini" \
-  "miniModelVersion 2026-03-17"; do
+  "miniModelName gpt-5-mini" \
+  "miniModelVersion 2025-08-07"; do
   read -r parameter expected <<< "$setting"
   actual="$(jq -r --arg parameter "$parameter" '.parameters[$parameter].defaultValue' "$compiled_root_template")"
   if [ "$actual" != "$expected" ]; then
@@ -205,26 +205,22 @@ fi
 
 if ! jq -e '
   .resources[]
-  | select(.type == "Microsoft.Resources/deployments" and .properties.parameters.gatewayApiKey != null)
+  | select(.type == "Microsoft.Resources/deployments" and .properties.parameters.gatewayUrl != null)
   | . as $module
   | .properties.template as $template
-  | (.properties.parameters.gatewayApiKey | tostring) as $key
   | ($module.resourceGroup == "[parameters('\''foundryAgentsResourceGroupName'\'')]")
     and ($module.properties.mode == "Incremental")
     and ($module.condition | contains("deployApimGatewayViaBicep") and contains("foundryAgentsProjectName"))
-    and ($template.parameters.gatewayApiKey.type == "securestring")
-    and ($key | contains("listSecrets(resourceId('\''Microsoft.ApiManagement/aigateways/apiKeys'\'', parameters('\''gatewayName'\''), '\''default'\''), '\''2025-09-01-preview'\'')") and contains("primaryKey"))
-    and ($module.dependsOn | any(contains("Microsoft.ApiManagement/aigateways/apiKeys")))
-    and ($module.dependsOn | any(contains("aiGatewayUserRoleDefinitionId")))
     and ($template.resources | length == 1)
-    and ($template.parameters.gatewayAudience.defaultValue == "https://azure-api.net/aigateway")
     and ($template.resources[0] |
       .type == "Microsoft.CognitiveServices/accounts/projects/connections"
       and .apiVersion == "2025-06-01"
       and (.name | contains("aigw-github"))
-      and (.properties | tostring | (contains("ProjectManagedIdentity") and contains("{0}/default/toolservers/github/mcp") and contains("custom_MCP"))))
+      and .properties.authType == "ProjectManagedIdentity"
+      and .properties.audience == "https://ai.gateway.azure.com"
+      and (.properties | tostring | (contains("{0}/default/toolservers/github/mcp") and contains("custom_MCP"))))
 ' "$compiled_template" >/dev/null; then
-  echo "GitHub connection must default to ProjectManagedIdentity on /default/toolservers/github/mcp with AI Gateway User RBAC and primaryKey fallback." >&2
+  echo "GitHub connection must use ProjectManagedIdentity with the AI Gateway audience and no key fallback." >&2
   exit 1
 fi
 
@@ -234,13 +230,44 @@ if ! jq -e '
   | (.properties.parameters.foundryAgentsResourceGroupName.value == "[variables('\''effectiveFoundryAgentsResourceGroupName'\'')]")
     and (.properties.parameters.foundryAgentsAccountName.value | contains("outputs.aiServicesName.value"))
     and (.properties.parameters.foundryAgentsProjectName.value | contains("outputs.aiProjectName.value"))
-    and (.properties.parameters.foundryAgentsAccountPrincipalId.value | contains("outputs.aiServicesPrincipalId.value"))
-    and (.properties.parameters.foundryAgentsProjectPrincipalId.value | contains("outputs.aiProjectPrincipalId.value"))
+    and (.properties.parameters.principalId.value == "[parameters('\''principalId'\'')]")
     and (.dependsOn | any(contains("foundry-agents-")))
 ' "$compiled_root_template" >/dev/null; then
-  echo "Gateway connection provisioning must wait for the Foundry agents project and pass its managed identity principal IDs." >&2
+  echo "Gateway connection provisioning must wait for the Foundry agents project and pass the developer principal." >&2
   exit 1
 fi
+
+if ! jq -e '
+  ([.. | objects | select(.type? == "Microsoft.ApiManagement/aigateways/apiKeys")] | length == 0)
+  and (tostring | test("listSecrets|listValues|CustomKeys|azure-api.net/aigateway|caad7a21-134e-43f4-a550-c5ffc17e051c") | not)
+' "$compiled_root_template" >/dev/null; then
+  echo "The default deployment must not create runtime keys, read secrets, or grant legacy runtime roles." >&2
+  exit 1
+fi
+
+if ! jq -e '
+  .variables.aiGatewayModelsUserRoleDefinitionId == "a6b68e3d-a1f0-4c60-8678-237c050cf4ea"
+  and ([.resources[] | select(.type == "Microsoft.Authorization/roleAssignments")] | length == 1)
+  and (.resources[] | select(.type == "Microsoft.Authorization/roleAssignments")
+       | (.scope | contains("Microsoft.ApiManagement/aigateways/workspaces/aliases"))
+         and .properties.principalId == "[parameters('\''principalId'\'')]")
+' "$compiled_template" >/dev/null; then
+  echo "Developer Models User must be assigned only on the called alias." >&2
+  exit 1
+fi
+
+for entry in "agent-models-user-role a6b68e3d-a1f0-4c60-8678-237c050cf4ea aliases" \
+             "tools-user-role dce03f8d-857f-4e40-a90d-67770fa6ecd2 toolServers"; do
+  read -r module role child <<< "$entry"
+  az bicep build --file "$repo_root/infra/ai-gateway/${module}.bicep" --stdout |
+    jq -e --arg role "$role" --arg child "$child" '
+      (.variables | to_entries | any(.value == $role))
+      and ([.resources[] | select(.type == "Microsoft.Authorization/roleAssignments")] | length == 1)
+      and (.resources[] | select(.type == "Microsoft.Authorization/roleAssignments")
+           | (.scope | contains("Microsoft.ApiManagement/aigateways/workspaces/" + $child))
+             and .properties.principalType == "ServicePrincipal")
+    ' >/dev/null
+done
 
 if ! jq -e '
   [.. | objects | select(.type? == "Microsoft.CognitiveServices/accounts/connections" and .properties.category? == "AppInsights")
@@ -277,9 +304,9 @@ for hook in "$repo_root/infra/scripts/configure-ai-gateway.sh" "$repo_root/infra
     exit 1
   fi
   for token in \
-    '/apiKeys/default/listSecrets?' \
-    '--query "key || primaryKey' \
-    'azd env set AZURE_AI_GATEWAY_API_KEY' \
+    '--scope https://ai.gateway.azure.com/Data.All' \
+    'tools-user-role.bicep' \
+    'FOUNDRY_PROJECT_PRINCIPAL_ID' \
     'toolServers/github' \
     'GH_TOKEN' \
     'azd ai toolbox show' \
@@ -296,11 +323,15 @@ for hook in "$repo_root/infra/scripts/configure-ai-gateway.sh" "$repo_root/infra
     'https://monitor.azure.com' \
     'workspaces/default/telemetryExporters/applicationInsights'; do
     if ! grep -Fq -- "$token" "$hook"; then
-      echo "Postprovision must preserve local key retrieval, GitHub registration, Toolbox setup, and OpenTelemetry monitoring: $token" >&2
+      echo "Postprovision must preserve Entra authentication, GitHub registration, Toolbox setup, and OpenTelemetry monitoring: $token" >&2
       echo "Hook: $hook" >&2
       exit 1
     fi
   done
+  if grep -Eq 'listSecrets|listValues|Api-Key|azd env set AZURE_AI_GATEWAY_API_KEY' "$hook"; then
+    echo "Postprovision must not retrieve or save runtime keys." >&2
+    exit 1
+  fi
 done
 
 if ! grep -Fq 'project_connection_id: aigw-github' "$repo_root/toolbox.yaml"; then

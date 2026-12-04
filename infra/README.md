@@ -30,8 +30,14 @@ to the `toolServers/github` MCP server. You can also pass optional
 `Microsoft.App/environments`) for outbound VNet integration and
 `allowedCallerCidrRanges` for inbound caller IP filtering (`ipFilter`). The
 `gpt-latest` alias fails over across `gpt-6.1-sol` (priority 0), `gpt-6-sol`
-(priority 1), and `gpt-5.4-mini` (priority 2). See the [AI Gateway module
+(priority 1), and `gpt-5-mini` (priority 2). See the [AI Gateway module
 README](ai-gateway/README.md) for module usage and configuration.
+
+Runtime callers use Microsoft Entra ID. The developer and deployed agent
+instance receive Models User only on the primary alias; the Foundry project
+receives Tools User only on the GitHub ToolServer. The templates create no
+gateway runtime keys. `azd up` runs the postdeployment instance-role hook;
+`azd provision` alone does not deploy or authorize a hosted instance.
 
 ## Deploy the full stack
 

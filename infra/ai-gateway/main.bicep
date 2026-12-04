@@ -20,11 +20,7 @@ param modelAliasesConfig array = []
 param foundryAgentsResourceGroupName string = resourceGroup().name
 param foundryAgentsAccountName string = ''
 param foundryAgentsProjectName string = ''
-param foundryAgentsAccountPrincipalId string = ''
-param foundryAgentsProjectPrincipalId string = ''
 param principalId string = ''
-param useManagedIdentityForFoundryConnections bool = true
-param aiGatewayAudience string = 'https://azure-api.net/aigateway'
 @description('Optional resource ID of an existing subnet in the same subscription and region, delegated to Microsoft.App/environments, for outbound VNet integration.')
 param backendSubnetResourceId string = ''
 @description('Optional CIDR ranges allowed to call registered models via an inline ipFilter policy. Leave empty to allow all caller IPs.')
@@ -36,7 +32,7 @@ var aiGatewayApiVersion = '2025-09-01-preview'
 var appInsightsApiVersion = '2020-02-02'
 var logAnalyticsApiVersion = '2023-09-01'
 var telemetryWorkspaceName = 'default'
-var aiGatewayUserRoleDefinitionId = 'caad7a21-134e-43f4-a550-c5ffc17e051c'
+var aiGatewayModelsUserRoleDefinitionId = 'a6b68e3d-a1f0-4c60-8678-237c050cf4ea'
 var normalizedFoundryEndpoint = endsWith(foundryEndpoint, '/') ? foundryEndpoint : '${foundryEndpoint}/'
 var optionalIpFilterPolicies = empty(allowedCallerCidrRanges)
   ? []
@@ -56,7 +52,7 @@ resource aiGateway 'Microsoft.ApiManagement/aigateways@2025-09-01-preview' = if 
     type: 'SystemAssigned'
   }
   sku: {
-    name: 'Premium'
+    name: 'Standard'
   }
   properties: empty(backendSubnetResourceId)
     ? {}
@@ -214,42 +210,13 @@ resource toolServers 'Microsoft.ApiManagement/aigateways/workspaces/toolServers@
   properties: config.value
 }]
 
-#disable-next-line BCP081
-resource runtimeApiKey 'Microsoft.ApiManagement/aigateways/apiKeys@2025-09-01-preview' = if (deployApimGatewayViaBicep) {
-  parent: aiGateway
-  name: 'default'
-  properties: {
-    displayName: 'Default hosted agent key'
-  }
-}
-
-resource aiGatewayProjectUserRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (deployApimGatewayViaBicep && !empty(foundryAgentsProjectName) && !empty(foundryAgentsProjectPrincipalId)) {
-  scope: aiGateway
-  name: guid(aiGateway.id, aiGatewayUserRoleDefinitionId, foundryAgentsProjectName)
-  properties: {
-    principalId: foundryAgentsProjectPrincipalId
-    principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', aiGatewayUserRoleDefinitionId)
-  }
-}
-
-resource aiGatewayAccountUserRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (deployApimGatewayViaBicep && !empty(foundryAgentsAccountName) && !empty(foundryAgentsAccountPrincipalId)) {
-  scope: aiGateway
-  name: guid(aiGateway.id, aiGatewayUserRoleDefinitionId, foundryAgentsAccountName)
-  properties: {
-    principalId: foundryAgentsAccountPrincipalId
-    principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', aiGatewayUserRoleDefinitionId)
-  }
-}
-
-resource aiGatewayDeveloperUserRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (deployApimGatewayViaBicep && !empty(principalId)) {
-  scope: aiGateway
-  name: guid(aiGateway.id, aiGatewayUserRoleDefinitionId, principalId)
+resource aiGatewayDeveloperUserRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (deployFoundryProvider && deployApimGatewayViaBicep && !empty(modelAliasesConfig) && !empty(principalId)) {
+  scope: modelAliases[0]
+  name: guid(modelAliases[0].id, aiGatewayModelsUserRoleDefinitionId, principalId)
   properties: {
     principalId: principalId
     principalType: 'User'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', aiGatewayUserRoleDefinitionId)
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', aiGatewayModelsUserRoleDefinitionId)
   }
 }
 
@@ -258,17 +225,10 @@ var runtimeHostname = deployApimGatewayViaBicep ? (aiGateway!.properties.?fronte
 module githubConnection '../foundry-agents/github-connection.bicep' = if (deployApimGatewayViaBicep && !empty(foundryAgentsProjectName)) {
   name: 'github-connection-${uniqueString(gatewayName, foundryAgentsProjectName)}'
   scope: resourceGroup(foundryAgentsResourceGroupName)
-  dependsOn: [
-    aiGatewayProjectUserRoleAssignment
-    aiGatewayAccountUserRoleAssignment
-  ]
   params: {
     aiServicesName: foundryAgentsAccountName
     aiProjectName: foundryAgentsProjectName
     gatewayUrl: 'https://${runtimeHostname}'
-    useManagedIdentity: useManagedIdentityForFoundryConnections
-    gatewayAudience: aiGatewayAudience
-    gatewayApiKey: useManagedIdentityForFoundryConnections ? '' : (runtimeApiKey!.listSecrets().?primaryKey ?? runtimeApiKey!.listSecrets().?key ?? '')
   }
 }
 
@@ -280,11 +240,11 @@ output appInsightsName string = enableMonitoring ? gatewayAppInsights.name : ''
 output logAnalyticsWorkspaceId string = enableMonitoring ? logAnalyticsWorkspace.id : ''
 output logAnalyticsWorkspaceName string = enableMonitoring ? logAnalyticsWorkspace.name : ''
 output runtimeHostname string = runtimeHostname
-output runtimeApiKeyId string = deployApimGatewayViaBicep ? runtimeApiKey.id : ''
 output gatewayPrincipalId string = deployApimGatewayViaBicep ? aiGateway!.identity.principalId : ''
 output foundryUserRoleAssignmentName string = deployFoundryProvider && deployApimGatewayViaBicep && !empty(foundryResourceIds) ? foundryUserRoleAssignments[0]!.outputs.roleAssignmentName : ''
 output modelAliasIds array = deployFoundryProvider && deployApimGatewayViaBicep ? modelAliasResourceIds : []
 output defaultModelAliasName string = !empty(modelAliasesConfig) ? modelAliasesConfig[0].aliasName : ''
+output defaultModelAliasResourceName string = !empty(modelAliasesConfig) ? modelAliasesConfig[0].armName : ''
 output gatewayLocation string = gatewayLocation
 output apiVersions object = {
   aiGateway: aiGatewayApiVersion
