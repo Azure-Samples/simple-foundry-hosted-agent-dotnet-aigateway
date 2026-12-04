@@ -39,10 +39,10 @@ quote_env() {
 }
 
 endpoint="$(require_azd_value AZURE_AI_GATEWAY_ENDPOINT)"
-key="$(require_azd_value AZURE_AI_GATEWAY_API_KEY)"
 model="$(require_azd_value AZURE_AI_GATEWAY_MODEL)"
 mini_model="$(require_azd_value AZURE_AI_GATEWAY_MINI_MODEL)"
 toolbox_endpoint="$(require_azd_value TOOLBOX_ENDPOINT)"
+project_endpoint="$(require_azd_value FOUNDRY_PROJECT_ENDPOINT)"
 toolbox_name="$(require_azd_value TOOLBOX_NAME)"
 repository="$(azd_value GITHUB_REPOSITORY)"
 repository="${repository:-microsoft/agent-framework}"
@@ -53,11 +53,11 @@ trap 'rm -f "$temp_file"' EXIT
 
 {
   printf 'AZURE_AI_GATEWAY_ENDPOINT=%s\n' "$(quote_env "$endpoint")"
-  printf 'AZURE_AI_GATEWAY_API_KEY=%s\n' "$(quote_env "$key")"
   printf 'AZURE_AI_GATEWAY_MODEL=%s\n' "$(quote_env "$model")"
   printf 'AZURE_AI_GATEWAY_MINI_MODEL=%s\n' "$(quote_env "$mini_model")"
   printf '\n'
   printf 'TOOLBOX_ENDPOINT=%s\n' "$(quote_env "$toolbox_endpoint")"
+  printf 'FOUNDRY_PROJECT_ENDPOINT=%s\n' "$(quote_env "$project_endpoint")"
   printf 'TOOLBOX_NAME=%s\n' "$(quote_env "$toolbox_name")"
   printf '\n'
   printf 'GITHUB_REPOSITORY=%s\n' "$(quote_env "$repository")"

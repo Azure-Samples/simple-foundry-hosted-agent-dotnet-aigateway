@@ -41,9 +41,10 @@ bound can be adjusted with
 - The `--prepare-bicep` mode runs lifecycle `prepare` and prepares the Gateway
   role assignment before Bicep provisioning. `azure.yaml` calls this from its
   preprovision hook.
-- The default mode runs after provisioning. It retrieves `apiKeys/default`,
-  registers the read-only GitHub MCP endpoint as the Gateway
-  `toolServers/github`, creates the `aigw-github` project connection, and creates
+- The default mode runs after provisioning. It registers the read-only GitHub
+  MCP endpoint as the Gateway `toolServers/github`, grants the project identity
+  Tools User on that child resource, preserves the Bicep-owned managed-identity
+  `aigw-github` project connection, and creates
   the Foundry Toolbox `repo-digest-tools`.
 
 `azd provision` runs these hooks automatically; azd finds the repository's
@@ -58,5 +59,21 @@ Use `./configure-ai-gateway.ps1` on Windows. The configuration
 step needs Azure CLI and azd access to the deployment, a GitHub CLI login
 (`gh auth login`) or `GH_TOKEN`, and the provisioned Gateway, Foundry project,
 and endpoint settings in the azd environment. The script verifies the Gateway
-model route before saving the runtime key and creating the Toolbox connection.
+model route with `az account get-access-token --scope https://ai.gateway.azure.com/Data.All`
+before creating the Toolbox connection. It removes stale runtime-key settings
+and never creates or retrieves a gateway runtime key.
 It does not print or store the GitHub credential in Bicep outputs.
+
+## Hosted instance authorization
+
+The `azure.yaml` postdeploy hook runs `configure-hosted-agent-rbac.sh` or
+`configure-hosted-agent-rbac.ps1`. It reads `AZURE_SUBSCRIPTION_ID`,
+`AI_GATEWAY_RESOURCE_GROUP`, `AI_GATEWAY_NAME`, and
+`AI_GATEWAY_DEFAULT_MODEL_ALIAS_RESOURCE_NAME`, then resolves
+`instance_identity.principal_id` from `azd ai agent show --output json`.
+Missing settings or identity stop the hook without assigning access.
+
+The hook deploys `../ai-gateway/agent-models-user-role.bicep` to grant Models
+User only on the configured alias. It does not grant model access to the
+project identity or gateway-wide access to any caller. Allow RBAC propagation
+before invoking the deployed agent.

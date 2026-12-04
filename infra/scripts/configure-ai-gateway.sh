@@ -146,40 +146,18 @@ remove_azd_env_values() {
   mv -f "$tmp_file" "$env_file"
 }
 
-get_gateway_api_key_value() {
-  local value
-  if value="$(az rest \
-    --method post \
-    --uri "https://management.azure.com${gateway_resource_id}/apiKeys/default/listSecrets?api-version=${AI_GATEWAY_API_VERSION}" \
-    --body '{}' \
-    --query "key || primaryKey || properties.primaryKey || primaryValue || properties.primaryValue" \
-    -o tsv 2>/dev/null)" && [ -n "$value" ]; then
-    printf '%s' "$value"
-    return 0
-  fi
-
-  if value="$(az rest \
-    --method post \
-    --uri "https://management.azure.com${gateway_resource_id}/apiKeys/default/listValues?api-version=${AI_GATEWAY_API_VERSION}" \
-    --body '{}' \
-    --query "primaryValue || properties.primaryValue || primaryKey || properties.primaryKey" \
-    -o tsv 2>/dev/null)" && [ -n "$value" ]; then
-    printf '%s' "$value"
-    return 0
-  fi
-
-  return 1
-}
-
 verify_gateway_model_route() {
   local gateway_url="$1"
   local model="$2"
-  local api_key="$3"
+  local token
   local request_body
   local response_file
   local status=""
 
-  request_body="{\"model\":\"$(json_escape "$model")\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly one word: ok\"}],\"max_completion_tokens\":128}"
+  token="$(az account get-access-token --subscription "$subscription_id" \
+    --scope https://ai.gateway.azure.com/Data.All --query accessToken -o tsv)"
+  token="$(require_value 'AI Gateway delegated token (run az login)' "$token")"
+  request_body="{\"model\":\"$(json_escape "$model")\",\"input\":\"Reply with exactly one word: ok\",\"max_output_tokens\":128,\"store\":false}"
   response_file="$(mktemp)"
 
   for attempt in $(seq 1 15); do
@@ -187,10 +165,11 @@ verify_gateway_model_route() {
       -o "$response_file" \
       -w '%{http_code}' \
       -X POST \
-      "${gateway_url%/}/default/models/openai/v1/chat/completions" \
-      -H "Api-Key: ${api_key}" \
+      "${gateway_url%/}/default/models/openai/v1/responses" \
+      --connect-timeout 10 --max-time 60 \
+      --config - \
       -H "Content-Type: application/json" \
-      --data-binary "$request_body" || true)"
+      --data-binary "$request_body" <<< "header = \"Authorization: Bearer ${token}\"" || true)"
     case "$status" in
       2??)
         rm -f "$response_file"
@@ -199,17 +178,17 @@ verify_gateway_model_route() {
         ;;
     esac
 
+    case "$status" in
+      403|404|429|5??|000) ;;
+      *) break ;;
+    esac
     if [ "$attempt" -lt 15 ]; then
       echo "Waiting for the AI Gateway model route, attempt=${attempt}, status=${status:-unavailable}"
       sleep 4
     fi
   done
 
-  echo "AI Gateway model route failed with HTTP ${status:-unavailable}. The route requires an explicit Api-Key header." >&2
-  if [ -s "$response_file" ]; then
-    cat "$response_file" >&2
-    echo >&2
-  fi
+  echo "AI Gateway model route failed with HTTP ${status:-unavailable}. Check the Entra token audience, alias-scoped Models User role, role propagation, and backend readiness." >&2
   rm -f "$response_file"
   return 1
 }
@@ -555,19 +534,19 @@ rm -f "$tool_server_body"
 tool_server_body=""
 unset github_token github_authorization
 
-saved_gateway_api_key="$(first_value "${AZURE_AI_GATEWAY_API_KEY:-}" "$(azd_value AZURE_AI_GATEWAY_API_KEY)")"
-if ! gateway_api_key="$(get_gateway_api_key_value)"; then
-  gateway_api_key="$saved_gateway_api_key"
-fi
-gateway_api_key="$(require_value AZURE_AI_GATEWAY_API_KEY "$gateway_api_key")"
+project_principal_id="$(require_value FOUNDRY_PROJECT_PRINCIPAL_ID "$(first_value "${FOUNDRY_PROJECT_PRINCIPAL_ID:-}" "$(azd_value FOUNDRY_PROJECT_PRINCIPAL_ID)")")"
+az deployment group create --subscription "$subscription_id" \
+  --resource-group "$resource_group" --name gateway-github-tools-user \
+  --template-file "$REPO_ROOT/infra/ai-gateway/tools-user-role.bicep" \
+  --parameters gatewayName="$gateway_name" projectPrincipalId="$project_principal_id" \
+  -o none
 
-verify_gateway_model_route "$gateway_url" "$gateway_model" "$gateway_api_key"
+verify_gateway_model_route "$gateway_url" "$gateway_model"
 
 azd env set AZURE_AI_GATEWAY_ENDPOINT "$gateway_url"
 azd env set AZURE_AI_GATEWAY_MODEL "$gateway_model"
 azd env set AZURE_AI_GATEWAY_MINI_MODEL "$gateway_mini_model"
 azd env set GITHUB_REPOSITORY "$github_repository"
-azd env set AZURE_AI_GATEWAY_API_KEY "$gateway_api_key" >/dev/null
 azd env set TOOLBOX_NAME "$TOOLBOX_NAME"
 
 echo "Connecting Foundry Toolbox using the Bicep-provisioned aigw-github connection."
@@ -587,6 +566,7 @@ toolbox_endpoint="$(sed -n 's/.*"endpoint"[[:space:]]*:[[:space:]]*"\([^"]*\)".*
 toolbox_endpoint="$(require_value TOOLBOX_ENDPOINT "$toolbox_endpoint")"
 azd env set TOOLBOX_ENDPOINT "$toolbox_endpoint"
 remove_azd_env_values \
+  AZURE_AI_GATEWAY_API_KEY \
   AI_SERVICES_NAME \
   AI_GATEWAY_INTERNAL_MODEL_DEPLOYMENT \
   AI_GATEWAY_INTERNAL_MODEL_NAME \
@@ -620,4 +600,4 @@ remove_azd_env_values \
 
 "$REPO_ROOT/scripts/create-dev-env.sh" --force
 
-echo "AI Gateway setup complete. Bicep owns Azure resources; this hook injects the GitHub credential, connects Foundry Toolbox to AI Gateway, and saves the runtime key."
+echo "AI Gateway setup complete. Runtime callers use Microsoft Entra ID; the GitHub credential remains on the gateway."

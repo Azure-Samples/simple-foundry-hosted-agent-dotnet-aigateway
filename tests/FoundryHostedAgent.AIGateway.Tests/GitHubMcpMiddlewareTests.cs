@@ -2,11 +2,11 @@ using System.ClientModel.Primitives;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Azure.Core;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
-using OpenAI.Chat;
 using Xunit;
 
 using RepoDigestAgent;
@@ -221,6 +221,45 @@ public sealed class GitHubMcpMiddlewareTests
     }
 
     [Fact]
+    public void CompactsSerializedMcpEnvelopeWithoutDroppingMetadata()
+    {
+        var payload = new JsonArray(new JsonObject
+        {
+            ["number"] = 4,
+            ["title"] = "Recent PR",
+            ["updated_at"] = "2026-07-20T12:00:00Z",
+            ["body"] = new string('x', 100_000)
+        });
+        var envelope = new JsonObject
+        {
+            ["_meta"] = new JsonObject { ["ifc"] = "public" },
+            ["content"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "text",
+                ["text"] = payload.ToJsonString(),
+                ["annotations"] = new JsonObject { ["audience"] = new JsonArray("assistant") }
+            })
+        };
+        var result = JsonSerializer.SerializeToElement(envelope);
+        var compact = Assert.IsType<JsonElement>(
+            GitHubMcpMiddleware.CompactResult("github_list_pull_requests", result, Cutoff));
+        Assert.True(compact.GetRawText().Length < 2_000);
+        Assert.Equal("public", compact.GetProperty("_meta").GetProperty("ifc").GetString());
+        var block = compact.GetProperty("content")[0];
+        Assert.Equal("assistant", block.GetProperty("annotations").GetProperty("audience")[0].GetString());
+        using var normalized = JsonDocument.Parse(block.GetProperty("text").GetString()!);
+        Assert.Equal(1, normalized.RootElement.GetProperty("returned_count").GetInt32());
+        Assert.False(normalized.RootElement.GetProperty("pull_requests")[0].TryGetProperty("body", out _));
+    }
+
+    [Fact]
+    public void PreservesMcpErrorEnvelope()
+    {
+        const string envelope = """{"isError":true,"content":[{"type":"text","text":"GitHub denied access"}],"_meta":{"ifc":"public"}}""";
+        Assert.Equal(envelope, GitHubMcpMiddleware.CompactText("github_list_issues", envelope, Cutoff));
+    }
+
+    [Fact]
     public void PreservesTextContentMetadata()
     {
         var content = new TextContent(
@@ -245,7 +284,26 @@ public sealed class GitHubMcpMiddlewareTests
     }
 
     [Fact]
-    public async Task GatewayClientUsesBearerTokenWhenApiKeyOmitted()
+    public async Task AgentUsesStatelessResponsesForReasoningModelToolCompatibility()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["AZURE_AI_GATEWAY_ENDPOINT"] = "https://aigw.example.com/"
+            })
+            .Build();
+        var handler = new RecordingHttpMessageHandler();
+        var agent = DailyRepoDigestAgent.Build(configuration, new RecordingTokenCredential("entra-token"),
+            new HttpClientPipelineTransport(new HttpClient(handler)));
+        await agent.RunAsync("hello", cancellationToken: TestContext.Current.CancellationToken);
+        using var request = JsonDocument.Parse(handler.RequestBody!);
+        Assert.EndsWith("/default/models/openai/v1/responses", handler.RequestUri);
+        Assert.False(request.RootElement.GetProperty("store").GetBoolean());
+        Assert.Equal("low", request.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
+    }
+
+    [Fact]
+    public async Task GatewayClientUsesBearerToken()
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -258,15 +316,15 @@ public sealed class GitHubMcpMiddlewareTests
         var transport = new HttpClientPipelineTransport(new HttpClient(handler));
 
         var client = DailyRepoDigestAgent.GatewayClient(configuration, credential, transport);
-        await client.CompleteChatAsync([new UserChatMessage("hello")]);
+        await client.GetResponseAsync("hello", cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal([DailyRepoDigestAgent.AiGatewayTokenScope], credential.RequestedScopes);
+        Assert.Equal(["https://ai.gateway.azure.com/.default"], credential.RequestedScopes);
         Assert.Equal("Bearer entra-token-123", handler.AuthorizationHeader);
         Assert.Null(handler.ApiKeyHeader);
     }
 
     [Fact]
-    public async Task GatewayClientUsesApiKeyWithoutBearerHeaderWhenProvided()
+    public async Task GatewayClientIgnoresLegacyApiKeyAndUsesBearerToken()
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -278,11 +336,87 @@ public sealed class GitHubMcpMiddlewareTests
         var handler = new RecordingHttpMessageHandler();
         var transport = new HttpClientPipelineTransport(new HttpClient(handler));
 
-        var client = DailyRepoDigestAgent.GatewayClient(configuration, transport: transport);
-        await client.CompleteChatAsync([new UserChatMessage("hello")]);
+        var client = DailyRepoDigestAgent.GatewayClient(
+            configuration, new RecordingTokenCredential("entra-token"), transport);
+        await client.GetResponseAsync("hello", cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal("gateway-secret", handler.ApiKeyHeader);
-        Assert.Null(handler.AuthorizationHeader);
+        Assert.Null(handler.ApiKeyHeader);
+        Assert.Equal("Bearer entra-token", handler.AuthorizationHeader);
+    }
+
+    [Fact]
+    public void GatewayCliCommandUsesExplicitDelegatedScope()
+    {
+        var command = DailyRepoDigestAgent.GatewayTokenCommand();
+        Assert.Contains("--scope", command.ArgumentList);
+        Assert.Contains("https://ai.gateway.azure.com/Data.All", command.ArgumentList);
+        Assert.DoesNotContain("--resource", command.ArgumentList);
+        Assert.False(command.UseShellExecute);
+    }
+
+    [Fact]
+    public async Task GatewayCliCredentialCachesTokenAcrossSyncAndAsyncRequests()
+    {
+        var calls = 0;
+        var credential = new DailyRepoDigestAgent.GatewayCliCredential(_ =>
+        {
+            calls++;
+            return Task.FromResult(
+                $$"""{"accessToken":"delegated-token","expires_on":{{DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()}}}""");
+        });
+        var context = new TokenRequestContext([DailyRepoDigestAgent.AiGatewayTokenScope]);
+        var token = await credential.GetTokenAsync(context, TestContext.Current.CancellationToken);
+        Assert.Equal("delegated-token", token.Token);
+        Assert.Equal(token, credential.GetToken(context, TestContext.Current.CancellationToken));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task GatewayCliCredentialRefreshesTokenNearExpiry()
+    {
+        var calls = 0;
+        var credential = new DailyRepoDigestAgent.GatewayCliCredential(_ =>
+        {
+            calls++;
+            var expiresOn = DateTimeOffset.UtcNow.AddSeconds(calls == 1 ? 30 : 3600);
+            return Task.FromResult(
+                $$"""{"accessToken":"token-{{calls}}","expires_on":"{{expiresOn.ToUnixTimeSeconds()}}"}""");
+        });
+        var context = new TokenRequestContext([DailyRepoDigestAgent.AiGatewayTokenScope]);
+        var first = await credential.GetTokenAsync(context, TestContext.Current.CancellationToken);
+        var refreshed = await credential.GetTokenAsync(context, TestContext.Current.CancellationToken);
+        Assert.Equal("token-1", first.Token);
+        Assert.Equal("token-2", refreshed.Token);
+        Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    [InlineData("not-json")]
+    [InlineData("""{"accessToken":"secret","expires_on":0}""")]
+    [InlineData("""{"accessToken":"secret","expires_on":"invalid"}""")]
+    [InlineData("""{"accessToken":"secret","expires_on":9999999999999999}""")]
+    public async Task GatewayCliCredentialRejectsInvalidOrExpiredResponses(string json)
+    {
+        var credential = new DailyRepoDigestAgent.GatewayCliCredential(_ => Task.FromResult(json));
+        var error = await Assert.ThrowsAsync<Azure.Identity.AuthenticationFailedException>(async () =>
+            await credential.GetTokenAsync(new TokenRequestContext([DailyRepoDigestAgent.AiGatewayTokenScope]), TestContext.Current.CancellationToken));
+        Assert.DoesNotContain("secret", error.ToString());
+    }
+
+    [Fact]
+    public async Task GatewayCliCredentialDoesNotServeFoundryScopesOrHideCancellation()
+    {
+        var credential = new DailyRepoDigestAgent.GatewayCliCredential(_ =>
+            throw new InvalidOperationException("The CLI must not run."));
+        await Assert.ThrowsAsync<Azure.Identity.AuthenticationFailedException>(async () =>
+            await credential.GetTokenAsync(new TokenRequestContext(["https://ai.azure.com/.default"]), TestContext.Current.CancellationToken));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await credential.GetTokenAsync(
+                new TokenRequestContext([DailyRepoDigestAgent.AiGatewayTokenScope]), cancelled.Token));
     }
 
     private sealed class RecordingTokenCredential(string token) : TokenCredential
@@ -308,15 +442,18 @@ public sealed class GitHubMcpMiddlewareTests
         private const string ResponseJson =
             """
             {
-              "id": "chatcmpl-1",
-              "object": "chat.completion",
-              "created": 1700000000,
+              "id": "resp-test",
+              "object": "response",
+              "created_at": 1700000000,
+              "status": "completed",
               "model": "gpt-latest",
-              "choices": [
+              "output": [
                 {
-                  "index": 0,
-                  "message": { "role": "assistant", "content": "ok" },
-                  "finish_reason": "stop"
+                  "type": "message",
+                  "id": "msg-test",
+                  "role": "assistant",
+                  "status": "completed",
+                  "content": [{ "type": "output_text", "text": "ok", "annotations": [] }]
                 }
               ]
             }
@@ -324,21 +461,27 @@ public sealed class GitHubMcpMiddlewareTests
 
         public string? AuthorizationHeader { get; private set; }
         public string? ApiKeyHeader { get; private set; }
+        public string? RequestBody { get; private set; }
+        public string? RequestUri { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            RequestBody = request.Content is null
+                ? null
+                : await request.Content.ReadAsStringAsync(cancellationToken);
+            RequestUri = request.RequestUri?.AbsoluteUri;
             AuthorizationHeader = request.Headers.TryGetValues("Authorization", out var auth)
                 ? string.Join(",", auth)
                 : null;
             ApiKeyHeader = request.Headers.TryGetValues("Api-Key", out var apiKey)
                 ? string.Join(",", apiKey)
                 : null;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(ResponseJson, Encoding.UTF8, "application/json")
-            });
+            };
         }
     }
 }

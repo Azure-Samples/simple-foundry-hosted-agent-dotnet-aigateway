@@ -33,6 +33,7 @@ jobs:
         run: |
           bash tests/test-apim-lifecycle.sh
           bash tests/test-ai-gateway-model-registration.sh
+          bash tests/test-entra-auth.sh
 
       - name: Run .NET unit tests
         run: dotnet test FoundryHostedAgent.AIGateway.slnx --configuration Release --verbosity normal

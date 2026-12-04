@@ -48,8 +48,6 @@ services:
               value: ${AZURE_AI_GATEWAY_MODEL}
             - name: AZURE_AI_GATEWAY_MINI_MODEL
               value: ${AZURE_AI_GATEWAY_MINI_MODEL}
-            - name: AZURE_AI_GATEWAY_API_KEY
-              value: ${AZURE_AI_GATEWAY_API_KEY}
             - name: TOOLBOX_ENDPOINT
               value: ${TOOLBOX_ENDPOINT}
             - name: TOOLBOX_NAME
@@ -75,6 +73,13 @@ infra:
     path: infra
     module: main
 hooks:
+    postdeploy:
+        windows:
+            shell: pwsh
+            run: ./infra/scripts/configure-hosted-agent-rbac.ps1
+        posix:
+            shell: sh
+            run: bash ./infra/scripts/configure-hosted-agent-rbac.sh
     postdown:
         windows:
             shell: pwsh

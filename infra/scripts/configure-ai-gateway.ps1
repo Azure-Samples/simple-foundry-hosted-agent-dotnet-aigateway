@@ -144,60 +144,44 @@ function Invoke-AzRestPutJson($Uri, $Body) {
     }
 }
 
-function Get-GatewayApiKeyValue($GatewayResourceId) {
-    $listSecretsUri = "https://management.azure.com${GatewayResourceId}/apiKeys/default/listSecrets?api-version=$aiGatewayApiVersion"
-    try {
-        $value = az rest --method post --uri $listSecretsUri --body "{}" --query "key || primaryKey || properties.primaryKey || primaryValue || properties.primaryValue" -o tsv 2>$null
-        if (-not [string]::IsNullOrWhiteSpace($value)) { return $value.Trim() }
-    } catch {
-        Write-Verbose "The current backend does not expose listSecrets; trying listValues."
-    }
-
-    $listValuesUri = "https://management.azure.com${GatewayResourceId}/apiKeys/default/listValues?api-version=$aiGatewayApiVersion"
-    try {
-        $value = az rest --method post --uri $listValuesUri --body "{}" --query "primaryValue || properties.primaryValue || primaryKey || properties.primaryKey" -o tsv 2>$null
-        if (-not [string]::IsNullOrWhiteSpace($value)) { return $value.Trim() }
-    } catch {
-        return ""
-    }
-    return ""
-}
-
-function Test-GatewayModelRoute($GatewayUrl, $Model, $ApiKey) {
-    $uri = $GatewayUrl.TrimEnd("/") + "/default/models/openai/v1/chat/completions"
-    $headers = @{ "Api-Key" = $ApiKey }
+function Test-GatewayModelRoute($GatewayUrl, $Model) {
+    $uri = $GatewayUrl.TrimEnd("/") + "/default/models/openai/v1/responses"
+    $token = az account get-access-token --subscription $subscriptionId `
+        --scope https://ai.gateway.azure.com/Data.All --query accessToken -o tsv
+    $token = Require-Value "AI Gateway delegated token (run az login)" $token
+    $headers = @{ Authorization = "Bearer $token" }
     $body = @{
         model = $Model
-        messages = @(
-            @{
-                role = "user"
-                content = "Reply with exactly one word: ok"
-            }
-        )
-        max_completion_tokens = 128
+        input = "Reply with exactly one word: ok"
+        max_output_tokens = 128
+        store = $false
     } | ConvertTo-Json -Depth 5 -Compress
-    $lastError = ""
+    $status = "unavailable"
 
     for ($attempt = 1; $attempt -le 15; $attempt++) {
         try {
-            Invoke-RestMethod `
+            $response = Invoke-WebRequest `
                 -Method Post `
                 -Uri $uri `
                 -Headers $headers `
                 -ContentType "application/json" `
-                -Body $body | Out-Null
-            Write-Host "AI Gateway model route is ready."
-            return
-        } catch {
-            $lastError = $_.Exception.Message
-            if ($attempt -lt 15) {
-                Write-Host "Waiting for the AI Gateway model route, attempt=$attempt"
-                Start-Sleep -Seconds 4
+                -Body $body -TimeoutSec 60 -SkipHttpErrorCheck
+            $status = [int]$response.StatusCode
+            if ($status -ge 200 -and $status -lt 300) {
+                Write-Host "AI Gateway model route is ready."
+                return
             }
+        } catch {
+            throw "AI Gateway model route request failed; check network connectivity."
+        }
+        if ($status -notin @(403, 404, 429) -and $status -lt 500) { break }
+        if ($attempt -lt 15) {
+            Write-Host "Waiting for the AI Gateway model route, attempt=$attempt, status=$status"
+            Start-Sleep -Seconds 4
         }
     }
 
-    throw "AI Gateway model route failed. The route requires an explicit Api-Key header. Last error: $lastError"
+    throw "AI Gateway model route failed with HTTP $status. Check the Entra token audience, alias-scoped Models User role, role propagation, and backend readiness."
 }
 
 function Configure-GatewayMonitoring($MonitoringEnabled, $GatewayResourceId, $SubscriptionId) {
@@ -544,20 +528,19 @@ $githubToken = $null
 $githubAuthorization = $null
 $toolServerBody = $null
 
-$savedGatewayApiKey = First-Value @($env:AZURE_AI_GATEWAY_API_KEY, (Get-AzdValue "AZURE_AI_GATEWAY_API_KEY"))
-$gatewayApiKey = Get-GatewayApiKeyValue $gatewayResourceId
-if ([string]::IsNullOrWhiteSpace($gatewayApiKey)) {
-    $gatewayApiKey = $savedGatewayApiKey
-}
-$gatewayApiKey = Require-Value "AZURE_AI_GATEWAY_API_KEY" $gatewayApiKey
+$projectPrincipalId = Require-Value "FOUNDRY_PROJECT_PRINCIPAL_ID" (First-Value @($env:FOUNDRY_PROJECT_PRINCIPAL_ID, (Get-AzdValue "FOUNDRY_PROJECT_PRINCIPAL_ID")))
+az deployment group create --subscription $subscriptionId `
+    --resource-group $resourceGroup --name gateway-github-tools-user `
+    --template-file (Join-Path $repoRoot "infra/ai-gateway/tools-user-role.bicep") `
+    --parameters "gatewayName=$gatewayName" "projectPrincipalId=$projectPrincipalId" `
+    -o none
 
-Test-GatewayModelRoute $gatewayUrl $gatewayModel $gatewayApiKey
+Test-GatewayModelRoute $gatewayUrl $gatewayModel
 
 azd env set AZURE_AI_GATEWAY_ENDPOINT $gatewayUrl
 azd env set AZURE_AI_GATEWAY_MODEL $gatewayModel
 azd env set AZURE_AI_GATEWAY_MINI_MODEL $gatewayMiniModel
 azd env set GITHUB_REPOSITORY $githubRepository
-azd env set AZURE_AI_GATEWAY_API_KEY $gatewayApiKey | Out-Null
 azd env set TOOLBOX_NAME $toolboxName
 
 Write-Host "Connecting Foundry Toolbox using the Bicep-provisioned aigw-github connection."
@@ -582,6 +565,7 @@ if (-not $toolboxExists) {
 $toolboxEndpoint = ($toolboxJson | Out-String | ConvertFrom-Json).endpoint
 azd env set TOOLBOX_ENDPOINT $toolboxEndpoint
 Remove-AzdEnvValues @(
+    "AZURE_AI_GATEWAY_API_KEY",
     "AI_SERVICES_NAME",
     "AI_GATEWAY_INTERNAL_MODEL_DEPLOYMENT",
     "AI_GATEWAY_INTERNAL_MODEL_NAME",
@@ -613,4 +597,4 @@ Remove-AzdEnvValues @(
 
 & (Join-Path $repoRoot "scripts/create-dev-env.ps1") -Force
 
-Write-Host "AI Gateway setup complete. Bicep owns Azure resources; this hook injects the GitHub credential, connects Foundry Toolbox to AI Gateway, and saves the runtime key."
+Write-Host "AI Gateway setup complete. Runtime callers use Microsoft Entra ID; the GitHub credential remains on the gateway."

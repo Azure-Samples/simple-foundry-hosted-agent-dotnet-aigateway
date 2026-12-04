@@ -118,6 +118,26 @@ internal static class GitHubMcpMiddleware
 
         try
         {
+            if (payload is JsonObject envelope && envelope["content"] is JsonArray content)
+            {
+                if (envelope["isError"] is JsonValue error && error.TryGetValue<bool>(out var isError) && isError)
+                {
+                    return text;
+                }
+                foreach (var block in content.OfType<JsonObject>())
+                {
+                    if (block["type"]?.GetValue<string>() == "text" &&
+                        block["text"] is JsonValue value && value.TryGetValue<string>(out var blockText))
+                    {
+                        block["text"] = CompactText(toolName, blockText, cutoff);
+                    }
+                }
+                if (envelope["structuredContent"] is { } structured)
+                {
+                    envelope["structuredContent"] = CompactPayload(toolName, structured, cutoff);
+                }
+                return envelope.ToJsonString(CompactJsonOptions);
+            }
             return CompactPayload(toolName, payload, cutoff).ToJsonString(CompactJsonOptions);
         }
         catch (InvalidOperationException)

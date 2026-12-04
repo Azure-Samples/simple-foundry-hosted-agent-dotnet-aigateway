@@ -5,7 +5,7 @@
 The sample has four runtime boundaries:
 
 1. The .NET 10 ASP.NET Core process hosts one Agent Framework agent and exposes the Foundry Responses protocol at `/responses`.
-2. The agent sends OpenAI-compatible chat completion requests to the AI Gateway model route at `/default/models/openai/v1/`.
+2. The agent sends OpenAI-compatible Responses requests to the AI Gateway model route at `/default/models/openai/v1/responses`.
 3. Foundry Toolbox discovers the `repo-digest-tools` toolbox from the Foundry project and supplies its tools to the agent at request time.
 4. The toolbox connection sends MCP calls to the AI Gateway GitHub ToolServer at `/default/toolservers/github/mcp`.
 
@@ -23,14 +23,11 @@ The agent is named `daily-repo-digest`. The hosted service and deployment resour
 
 ## AI Gateway model client
 
-`DailyRepoDigestAgent` requires:
-
-- `AZURE_AI_GATEWAY_ENDPOINT`
-- `AZURE_AI_GATEWAY_API_KEY`
+`DailyRepoDigestAgent` requires `AZURE_AI_GATEWAY_ENDPOINT` and an Entra credential authorized on the configured model alias. It does not read gateway key settings.
 
 It defaults `AZURE_AI_GATEWAY_MODEL` to `gpt-latest`, `GITHUB_REPOSITORY` to `microsoft/agent-framework`, and `TOOLBOX_NAME` to `repo-digest-tools`.
 
-The OpenAI SDK requires an API key credential even when a gateway uses a different header. The client therefore receives the non-secret placeholder `workload-identity-auth`. The built-in `ApiKeyAuthenticationPolicy` adds the real AI Gateway key as `Api-Key` on every request. Do not replace the placeholder with the gateway key because that would also send the secret in the OpenAI `Authorization` header.
+The OpenAI SDK receives the non-secret placeholder `workload-identity-auth`. A pipeline policy replaces its Authorization header with an Entra bearer token before transport. Hosted managed identity and application tokens request `https://ai.gateway.azure.com/.default`. Local model calls invoke Azure CLI with `--scope https://ai.gateway.azure.com/Data.All`, cache the token until refresh is needed, and keep it in memory. The .NET AzureCliCredential converts scopes to `--resource`, so it is not used for delegated gateway tokens. Process, timeout, cancellation, malformed-response, and expired-token failures surface explicitly without printing credential contents.
 
 The model route is:
 
@@ -38,21 +35,28 @@ The model route is:
 {AZURE_AI_GATEWAY_ENDPOINT}/default/models/openai/v1/
 ```
 
-The agent limits output to 2,048 tokens. OpenAI chat completions do not store response state.
+The agent limits output to 2,048 tokens, sets reasoning effort to `low`, and uses
+Responses with `store: false`. GPT-6.1 requires Responses for reasoning with
+function tools. Chat Completions rejects those tools, and that model does not
+support disabling reasoning.
 
-The GitHub Copilot app custom model provider uses the same base route and model deployment name. Configure its credential as an explicit `Api-Key` custom header. The AI Gateway runtime does not accept a Gateway key wrapped as `Authorization: Bearer`.
+External model clients use the same base route and alias name. They must acquire and refresh Entra bearer tokens for the gateway audience. An API-key-only provider does not implement this sample's authentication contract.
+
+The local developer and hosted agent instance each receive AI Gateway Models User (`a6b68e3d-a1f0-4c60-8678-237c050cf4ea`) only on `workspaces/default/aliases/primary-router`. The agent instance principal is resolved after deployment from `azd ai agent show --output json`, field `instance_identity.principal_id`. It is not assumed to be the project identity. The optional mini alias receives no default grant.
+
+The Foundry project identity receives AI Gateway Tools User (`dce03f8d-857f-4e40-a90d-67770fa6ecd2`) only on `workspaces/default/toolServers/github`. Its `aigw-github` connection uses `ProjectManagedIdentity` and audience `https://ai.gateway.azure.com`. Callers without the target resource's role receive `403`. Neither identity receives a gateway-wide runtime role.
 
 ## Foundry Toolbox authentication
 
 The hosted runtime injects `FOUNDRY_PROJECT_ENDPOINT`. `AddFoundryToolboxes` derives the toolbox MCP proxy endpoint from that project endpoint.
 
-`DefaultAzureCredential` excludes managed identity during local development. In Foundry hosting, `FOUNDRY_HOSTING_ENVIRONMENT` is present and managed identity is enabled. The deployed app therefore uses managed identity for Foundry Toolbox and does not require a Foundry API key.
+`DefaultAzureCredential` excludes managed identity during local development. The local helpers include `FOUNDRY_PROJECT_ENDPOINT` so Toolbox discovery is enabled. In Foundry hosting, `FOUNDRY_HOSTING_ENVIRONMENT` is present and managed identity is enabled. The deployed app therefore uses managed identity for Foundry Toolbox and does not require a Foundry API key.
 
 ## GitHub MCP credential and read-only guardrails
 
 The deployment hook obtains the active GitHub CLI token without printing it or saving it to the azd environment. A dedicated fine-grained token is the safest option. Restrict it to the repository configured by `GITHUB_REPOSITORY`, grant read-only Metadata, Actions, Issues, and Pull requests permissions, and grant no organization or account permissions. Contents access is not required by the allowlisted tools.
 
-Before updating the ToolServer, the hook validates the `owner/repository` format, then runs an **advisory, non-blocking** credential check: it warns (never fails) when the selected credential is broader than the recommended least-privilege token, and warns if a fine-grained token cannot read repository metadata, pull requests, issues, or workflow runs. This keeps the documented `gh auth status; azd up` flow working with any login while still nudging operators toward a read-only, repository-scoped token. Agent middleware overwrites repository arguments on every tool call with the configured owner and repository. The hook cannot determine whether the credential has extra permissions, so the person provisioning the sample remains responsible for limiting the token at issuance — see [Tighten the GitHub credential to least privilege](#tighten-the-github-credential-to-least-privilege).
+Before updating the ToolServer, the hook validates the `owner/repository` format, then runs an advisory, non-blocking credential check. It warns without failing when the selected credential is broader than the recommended least-privilege token, or when a fine-grained token cannot read repository metadata, pull requests, issues, or workflow runs. This preserves the documented `gh auth status; azd up` flow with an existing login. Use a read-only, repository-scoped token. Agent middleware overwrites repository arguments on every tool call with the configured owner and repository. The hook cannot determine whether the credential has extra permissions, so the person provisioning the sample remains responsible for limiting the token at issuance. See [Tighten the GitHub credential to least privilege](#tighten-the-github-credential-to-least-privilege).
 
 The ToolServer sends these headers:
 
@@ -90,7 +94,7 @@ If `azd up` prints a warning that the GitHub credential is a broad, account-wide
 5. **Repository access**:
    - For a repository you own or administer, choose **Only select repositories** and pick that single repository.
    - For a public repository you do not own, choose **Public repositories (read-only)**. This grants the read-only `pull` permission with no repository-permission selection required; skip to step 7.
-6. **Repository permissions** (only when you selected a specific repository) — set each of these to **Read-only** and leave everything else at **No access**:
+6. **Repository permissions** (only when you selected a specific repository): set each of these to **Read-only** and leave everything else at **No access**:
    - Metadata (required; auto-selected)
    - Actions
    - Contents
@@ -112,7 +116,7 @@ export GH_TOKEN
 azd provision
 ```
 
-macOS (zsh — the default macOS shell). The `read` prompt syntax differs from bash: the prompt goes *inside* the variable spec as `VAR?prompt`, and `-p` must not be used (in zsh `-p` reads from a coprocess, so no prompt appears). Paste one line at a time so `read` does not consume the following lines as input:
+macOS (zsh, the default macOS shell). The `read` prompt syntax differs from bash: the prompt goes *inside* the variable spec as `VAR?prompt`, and `-p` must not be used (in zsh `-p` reads from a coprocess, so no prompt appears). Paste one line at a time so `read` does not consume the following lines as input:
 
 ```zsh
 read -rs "GH_TOKEN?Fine-grained GitHub token: " && echo
@@ -161,7 +165,7 @@ Before invocation, middleware forces bounded arguments:
 
 `list_issues` uses the core GitHub API (not the Search API), which avoids the Search API's stricter rate limits and the `403`/empty results it returns for public repositories the credential does not own. The cutoff is exactly 24 hours before function invocation. Pull requests and issues are filtered locally by `updated_at`. Workflow results retain only failed runs updated or created since the cutoff.
 
-The middleware removes large fields such as issue bodies, pull request bodies, commits, and workflow payloads. It keeps identifiers, titles, state, timestamps, URLs, labels, and actor information needed by the digest. Non-JSON tool errors and unexpected result shapes are returned unchanged.
+The middleware removes large fields such as issue bodies, pull request bodies, commits, and workflow payloads. It keeps identifiers, titles, state, timestamps, URLs, labels, and actor information needed by the digest. The MCP SDK returns a serialized content envelope; middleware compacts its text and structured payloads while preserving envelope metadata and annotations. Non-JSON tool errors, error envelopes, and unexpected result shapes are returned unchanged.
 
 ## Infrastructure
 
@@ -170,18 +174,25 @@ The Bicep layout separates model, hosted-agent, and gateway resources:
 - `infra/main.bicep` creates three resource groups and composes the deployment.
 - `infra/foundry-models/main.bicep` owns model deployments in a separate AI Services account.
 - `infra/foundry-agents/main.bicep` owns the Foundry project, storage, container registry, and monitoring resources.
-- `infra/ai-gateway/main.bicep` owns standalone AI Gateway, the connector namespace, Foundry provider, model catalog entries, aliases, telemetry, ToolServer resource surface, and runtime API key.
+- `infra/ai-gateway/main.bicep` owns standalone AI Gateway, the Foundry provider, model catalog entries, aliases, telemetry, ToolServer resource surface, and developer alias-scoped Models User assignment.
+- `infra/ai-gateway/agent-models-user-role.bicep` grants the hosted instance Models User on the primary alias after deployment.
+- `infra/ai-gateway/tools-user-role.bicep` grants the Foundry project Tools User on the GitHub ToolServer after its creation.
 - `infra/ai-gateway/foundry-user-role.bicep` grants the gateway managed identity Foundry User access to the model account.
 
 Module responsibilities are documented in [`infra/README.md`](../infra/README.md) and each module's README.
 
-The gateway resource is `Microsoft.ApiManagement/aigateways@2025-09-01-preview`, with `Consumption` SKU, system-assigned identity, and empty `properties: {}`. It is not a `Microsoft.ApiManagement/service` resource. Its existing `workspaces/default` resource is the parent for telemetry exporters, model providers and their catalog models, aliases, and ToolServers. Runtime `apiKeys` are direct children of the gateway, not of the workspace.
+The gateway resource is `Microsoft.ApiManagement/aigateways@2025-09-01-preview`, with `Standard` SKU, system-assigned identity, and default `properties: {}` unless backend subnet integration is configured. It is not a `Microsoft.ApiManagement/service` resource. Its existing `workspaces/default` resource is the parent for telemetry exporters, model providers and their catalog models, aliases, and ToolServers. The templates create no runtime API keys and do not set an unsupported local-auth property.
+
+The service-managed built-in subscription is separate from sample provisioning.
+The sample never retrieves its secrets or uses it. The absence of an `apiKeys`
+resource in the template does not establish whether the service permits key-based
+access.
 
 The runtime endpoint uses `properties.frontend.defaultHostname`, falling back to `properties.gatewayUrl`. Endpoint normalization preserves the existing `/default/models/openai/v1/` and `/default/toolservers/github/mcp` routes.
 
 Storage shared key access, Cognitive Services local authentication, and Container Registry admin credentials are disabled. Project access uses Microsoft Entra ID and managed identities.
 
-The templates currently allow public network access because this quickstart has no VNET inputs. For production data, add VNET integration and private endpoints before placing sensitive resources behind the gateway.
+The templates allow public network access by default. Configure the optional backend subnet and caller CIDR controls, and add required private endpoints before placing sensitive production resources behind the gateway.
 
 ## Provisioning hooks
 
@@ -194,19 +205,21 @@ The preprovision hook:
 
 The postprovision hook:
 
-1. Verifies Bicep created a standalone `Microsoft.ApiManagement/aigateways` resource with `Consumption` SKU and system-assigned identity.
+1. Verifies Bicep created a standalone `Microsoft.ApiManagement/aigateways` resource with system-assigned identity.
 2. Verifies the Foundry provider uses managed identity.
 3. Reads the active GitHub CLI token.
 4. Configures the read-only GitHub ToolServer.
-5. Reads the AI Gateway runtime API key.
-6. Makes a bounded, minimal chat completions request with the explicit `Api-Key` header until the Bicep-provisioned model route is published.
-7. Creates or updates the Foundry remote-tool connection.
+5. Grants the project identity Tools User only on that ToolServer.
+6. Makes a bounded, minimal Responses request with an Entra delegated token until the Bicep-provisioned model route and developer alias role are ready.
+7. Preserves the Bicep-owned managed-identity Foundry remote-tool connection.
 8. Creates the Foundry Toolbox if it does not exist.
-9. Saves only runtime configuration required by the hosted agent.
+9. Removes stale gateway key settings and saves only non-secret runtime configuration required by the hosted agent.
+
+The postdeploy hook resolves the hosted agent instance identity and grants Models User only on its configured alias. Missing identity or deployment settings stop the hook without assigning access.
 
 The postdown hook completes deletion and the same identity settle wait. Standalone gateway cleanup does not access or purge legacy APIM `deletedservices` records.
 
-The lifecycle uses exact resource outputs when available; otherwise it looks for a unique environment-tagged `Microsoft.ApiManagement/aigateways` resource with `Consumption` SKU. If outputs are incomplete and no live candidate is found, it examines the 10 most recent failed subscription deployments and their failed nested resource-group deployment operations, bounded to depth 3 and 30 nested deployments.
+The lifecycle uses exact resource outputs when available; otherwise it looks for a unique environment-tagged `Microsoft.ApiManagement/aigateways` resource with `Standard` SKU. If outputs are incomplete and no live candidate is found, it examines the 10 most recent failed subscription deployments and their failed nested resource-group deployment operations, bounded to depth 3 and 30 nested deployments.
 
 A recovery candidate must be a failed operation with `FailedIdentityOperation` or `ActivationFailed`, targeting an exact standalone gateway resource type and ID in the current subscription. Retired APIM services and child resources do not qualify. The resource group and gateway name must match supplied hints or the environment's deterministic naming, including the shared resource token; the resource group's `azd-env-name` tag must also match. Candidate IDs are deduplicated; no candidates means no cleanup is needed. Ambiguous candidates, traversal-limit exhaustion, and ownership failures stop recovery rather than guessing.
 
@@ -218,22 +231,22 @@ The default `GlobalStandard` model deployments are:
 
 | Deployment name | Foundry model | Version | Capacity |
 | --- | --- | --- | --- |
-| `gpt-6-1-sol` | `gpt-6.1-sol` | `2026-09-29` | 20 |
+| `gpt-latest` | `gpt-6.1-sol` | `2026-09-29` | 20 |
 | `gpt-6-sol` | `gpt-6-sol` | `2026-09-22` | 20 |
-| `gpt-5-4-mini` | `gpt-5.4-mini` | `2026-03-17` | 200 |
+| `gpt-mini-latest` | `gpt-5-mini` | `2025-08-07` | 200 |
 
-`gpt-latest` is the public alias served by `primary-router`. Its backends select `gpt-6-1-sol` at priority 0, `gpt-6-sol` at priority 1, and `gpt-5-4-mini` at priority 2, each with weight 100. `modelAliasBackends` overrides this primary chain. `gpt-mini-latest` uses `mini-router` with the mini backend at priority 0 and weight 100.
+`gpt-latest` is the public alias served by `primary-router`. Its backends select `gpt-latest` at priority 0, `gpt-6-sol` at priority 1, and `gpt-mini-latest` at priority 2, each with weight 100. `modelAliasBackends` overrides this primary chain. `gpt-mini-latest` uses `mini-router` with the mini backend at priority 0 and weight 100.
 
 Alias backends reference Gateway catalog model resource IDs, not raw `Microsoft.CognitiveServices/accounts/deployments` IDs. The catalog entries reference those Foundry deployment IDs and set `deployment.modelName` to the final segment of the deployment `resourceId`, not the backing catalog model name.
 
-These are infrastructure defaults, not application constants. The mini capacity accommodates GitHub Copilot app requests with large built-in tool schemas. Adjust deployment parameters for regional availability and quota. Inline model policies are not supported by this standalone API; no Gateway token-limit policy is configured or derived from deployment capacity.
+These are infrastructure defaults, not application constants. The mini capacity accommodates requests with large built-in tool schemas. Adjust deployment parameters for regional availability and quota. Inline model policies set per-identity token limits derived from deployment capacity, monthly cost limits, and content safety.
 
 AI Gateway model entries support:
 
 - `/openai/v1/chat/completions`
 - `/openai/v1/responses`
 
-The .NET agent uses chat completions through the OpenAI-compatible AI Gateway route.
+The .NET agent uses Responses through the OpenAI-compatible AI Gateway route.
 
 ## Monitoring
 
@@ -252,7 +265,7 @@ After `azd provision`, run `scripts/create-dev-env.sh` or `scripts/create-dev-en
 
 ## Deployment packaging
 
-The Docker image uses a .NET 10 SDK build stage and a .NET 10 ASP.NET runtime stage. The service listens on port 8088 through `ASPNETCORE_URLS`.
+The Docker image uses a .NET 10 SDK build stage and a .NET 10 ASP.NET runtime stage. Package restore uses the Microsoft mirror at https://packagefeedproxy.microsoft.io/nuget/v3/index.json. The service listens on port 8088 through `ASPNETCORE_URLS`.
 
 `.agentignore` excludes tests, local state, and deployment metadata from the hosted-agent package. `.dockerignore` excludes the same development-only surfaces from the Docker build context.
 
@@ -265,6 +278,7 @@ The Docker image uses a .NET 10 SDK build stage and a .NET 10 ASP.NET runtime st
 - pull request time filtering
 - failed workflow filtering
 - non-JSON error preservation
+- Entra bearer headers, exact token scopes, token caching and refresh, and invalid-token failures
 
 Run:
 
@@ -272,6 +286,12 @@ Run:
 dotnet test tests/FoundryHostedAgent.AIGateway.Tests/FoundryHostedAgent.AIGateway.Tests.csproj
 bash tests/test-apim-lifecycle.sh
 bash tests/test-ai-gateway-model-registration.sh
+bash tests/test-entra-auth.sh
 ```
+
+`tests/test-entra-auth.sh` runs both Bash and PowerShell helpers with mocked CLI
+commands. It verifies keyless local settings, overwrite protection, exact hosted
+instance alias parameters, and fail-closed behavior when the instance identity is
+missing or invalid.
 
 For a live hosted-agent check, authenticate Azure CLI and azd, select an azd environment, then run `bash tests/test-azd-smoke.sh`. It invokes the existing deployment by default. Opt-in `--deploy` runs `azd deploy` first; `--up` runs `azd up --no-prompt` first and also requires provisioning credentials. This checks the digest response, not actual fallback or failover between model backends.

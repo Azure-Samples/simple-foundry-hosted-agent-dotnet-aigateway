@@ -40,10 +40,12 @@ dotnet build FoundryHostedAgent.AIGateway.slnx --configuration Release
 dotnet test tests/FoundryHostedAgent.AIGateway.Tests/FoundryHostedAgent.AIGateway.Tests.csproj --configuration Release
 bash tests/test-apim-lifecycle.sh
 bash tests/test-ai-gateway-model-registration.sh
+bash tests/test-entra-auth.sh
 find infra -name '*.bicep' -print0 | xargs -0 -n1 az bicep build --stdout --file >/dev/null
 bash -n scripts/create-dev-env.sh
 bash -n infra/scripts/configure-ai-gateway.sh
 bash -n infra/scripts/manage-ai-gateway-lifecycle.sh
+bash -n infra/scripts/configure-hosted-agent-rbac.sh
 docker build agent
 ```
 

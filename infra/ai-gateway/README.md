@@ -3,8 +3,8 @@
 Run the commands in this README from the `infra/ai-gateway/` directory.
 
 [`main.bicep`](main.bicep) is a resource-group-scoped module for an AI Gateway
-with Premium SKU. With the default `deployApimGatewayViaBicep: true`, it
-creates `Microsoft.ApiManagement/aigateways` and `apiKeys/default`.
+with Standard SKU. With the default `deployApimGatewayViaBicep: true`, it
+creates `Microsoft.ApiManagement/aigateways` without runtime API keys.
 When monitoring is enabled, it also provisions Log Analytics and a
 workspace-based Application Insights component (`AzureMonitorWorkspaceIngestionMode: Enabled`).
 
@@ -12,7 +12,7 @@ When `deployFoundryProvider` is enabled, the module assigns the Gateway identity
 the Foundry User role on each account in `foundryResourceIds`, registers the
 supplied `foundryModels` under `modelProviders/foundry`, and creates the
 configured aliases. The sample routes `gpt-latest` through three tiers:
-`gpt-6.1-sol` → `gpt-6-sol` → `gpt-5.4-mini` (priorities 0, 1, and 2,
+`gpt-6.1-sol` -> `gpt-6-sol` -> `gpt-5-mini` (priorities 0, 1, and 2,
 respectively, with weight 100 each). `gpt-mini-latest` targets the mini model
 directly.
 
@@ -35,7 +35,7 @@ model registration, and `backendSubnetResourceId` (pointing to a subnet in the
 same subscription and region delegated to `Microsoft.App/environments`) to
 enable outbound VNet integration (`properties.backend.subnet.id`). The
 `gpt-latest` alias routes through `gpt-6.1-sol` (priority 0), `gpt-6-sol`
-(priority 1), and `gpt-5.4-mini` (priority 2).
+(priority 1), and `gpt-5-mini` (priority 2).
 
 ## Gateway without a Foundry provider
 
@@ -107,8 +107,8 @@ cat > /tmp/ai-gateway.parameters.json <<EOF
       },
       {
         "armName": "gpt-mini-latest",
-        "modelName": "gpt-5.4-mini",
-        "modelVersion": "2026-03-17",
+        "modelName": "gpt-5-mini",
+        "modelVersion": "2025-08-07",
         "apiFormat": "OpenAIChatCompletions",
         "supportedEndpoints": ["/openai/v1/chat/completions", "/openai/v1/responses"],
         "resourceId": "$FOUNDRY_ACCOUNT_ID/deployments/gpt-mini-latest"
@@ -147,25 +147,30 @@ az deployment group create \
 ## Foundry GitHub remote-tool connection
 
 When `foundryAgentsProjectName` is provided (as in the subscription-scoped
-`../main.bicep` entry point), this module assigns `AI Gateway User`
-(`caad7a21-134e-43f4-a550-c5ffc17e051c`) on AI Gateway to the Foundry project
-and account managed identities and deploys
+`../main.bicep` entry point), this module deploys
 `../foundry-agents/github-connection.bicep` into the agents resource group.
 
 The `aigw-github` project connection uses
 `Microsoft.CognitiveServices/accounts/projects/connections@2025-06-01`,
 category `RemoteTool`, authentication `ProjectManagedIdentity`
-(`audience: https://azure-api.net/aigateway`), and target
+(`audience: https://ai.gateway.azure.com`), and target
 `https://<gateway-host>/default/toolservers/github/mcp`. It is shared with the
 project and has `metadata.type: custom_MCP`.
 
-If `useManagedIdentityForFoundryConnections` is set to `false`, the connection
-falls back to `CustomKeys` using
-`runtimeApiKey.listSecrets().?primaryKey ?? runtimeApiKey.listSecrets().?key`
-(the live `2025-09-01-preview` `listSecrets` payload returns `primaryKey` and
-`secondaryKey`) passed only through the connection module's `@secure()`
-`gatewayApiKey` parameter. No deployment output contains the secret. Stable
-names and incremental deployment keep repeat provisioning idempotent.
+The developer receives Models User
+(`a6b68e3d-a1f0-4c60-8678-237c050cf4ea`) only on the first configured alias,
+which is the agent's primary model route. The postdeploy hook grants the
+actual hosted instance identity the same alias-scoped role through
+`agent-models-user-role.bicep`. The postprovision hook grants the project
+identity Tools User (`dce03f8d-857f-4e40-a90d-67770fa6ecd2`) only on
+`workspaces/default/toolServers/github` through `tools-user-role.bicep`.
+Neither role is assigned at gateway scope. Stable names and incremental
+deployment keep repeat provisioning idempotent.
+
+Managed identity and application credentials request
+`https://ai.gateway.azure.com/.default`. Delegated Azure CLI credentials use
+`az account get-access-token --scope https://ai.gateway.azure.com/Data.All`.
+An authenticated caller without the resource-scoped role receives `403`.
 
 ## AI Gateway monitoring
 
@@ -207,8 +212,8 @@ bash ../scripts/configure-ai-gateway.sh
 
 The POSIX and PowerShell postprovision hooks no longer create the connection.
 They still register the GitHub ToolServer using the local `GH_TOKEN` or GitHub
-CLI credential, verify model-route readiness, save `AZURE_AI_GATEWAY_API_KEY`
-to the local azd environment for development, and create the
+CLI credential, verify model-route readiness with an Entra token, remove
+stale runtime-key settings from the local azd environment, and create the
 `repo-digest-tools` Toolbox through the Foundry data-plane API.
 `toolbox.yaml` references `project_connection_id: aigw-github`.
 
