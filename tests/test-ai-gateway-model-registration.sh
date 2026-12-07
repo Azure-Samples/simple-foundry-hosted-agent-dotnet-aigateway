@@ -118,6 +118,36 @@ az bicep build \
   --outfile "$compiled_root_template" \
   >/dev/null
 
+if ! jq -e '
+  [.. | objects | select((.type? // "") | startswith("Microsoft.ApiManagement/aigateways"))
+   | select(.apiVersion != "2026-11-01")] | length == 0
+' "$compiled_root_template" >/dev/null; then
+  echo "All AI Gateway resources must use the 2026-11-01 GA API." >&2
+  exit 1
+fi
+
+if ! jq -e '
+  (.resources[] | select(.type == "Microsoft.ApiManagement/aigateways/workspaces/modelProviders")
+   | .properties
+   | .modelProviderType == "Foundry"
+     and (.foundry.endpoint | has("url"))
+     and (.authentication.managedIdentity.resource | contains("foundryManagedIdentityResource"))
+     and (has("kind") | not)
+     and (.foundry | has("authentication") | not))
+  and ([.resources[] | select(.type == "Microsoft.ApiManagement/aigateways/workspaces/modelProviders/models")
+        | .properties | has("apiFormat")] | all(. == false))
+' "$compiled_template" >/dev/null; then
+  echo "Gateway providers and catalog models must use the GA authentication and endpoint shapes." >&2
+  exit 1
+fi
+
+for role_template in agent-models-user-role tools-user-role; do
+  if grep -Eq 'Microsoft.ApiManagement/aigateways[^'\'']*@2025-' "$repo_root/infra/ai-gateway/$role_template.bicep"; then
+    echo "Runtime role scopes must reference GA Gateway resource types." >&2
+    exit 1
+  fi
+done
+
 for output_name in \
   AI_GATEWAY_APP_INSIGHTS_ID \
   AI_GATEWAY_LOG_ANALYTICS_WORKSPACE_ID \
@@ -181,7 +211,6 @@ root_model_input="$(jq -r '
   | select(. != null)
 ' "$compiled_root_template")"
 for token in \
-  "OpenAIChatCompletions" \
   "/openai/v1/chat/completions" \
   "/openai/v1/responses" \
   "mul(variables('gatewayModelDeployments')[copyIndex('value')].capacity, 1000)" \
@@ -191,6 +220,23 @@ for token in \
     echo "Root model registrations must use the live RP API, capacity-scaled token limits, and Medium content safety." >&2
     echo "Missing: $token" >&2
     echo "Actual: $root_model_input" >&2
+    exit 1
+  fi
+done
+
+root_tool_server_input="$(jq -r '
+  .. | objects | .toolServerConfigs? | strings
+' "$compiled_root_template")"
+for token in \
+  "'toolServerType', 'mcp'" \
+  "'mode', 'failClosed'" \
+  "'endpoint', createObject('url', parameters('githubMcpServerUrl'))" \
+  "'authentication', createObject('headers', createArray(" \
+  "'name', 'Authorization', 'value', parameters('githubMcpAuthorization')" \
+  "'name', 'X-MCP-Readonly', 'value', 'true'" \
+  "'name', 'X-MCP-Tools', 'value', parameters('githubMcpTools')"; do
+  if ! grep -Fq "$token" <<< "$root_tool_server_input"; then
+    echo "The GitHub ToolServer must use GA endpoint authentication and remain read-only and fail-closed: $token" >&2
     exit 1
   fi
 done
@@ -318,7 +364,11 @@ for hook in "$repo_root/infra/scripts/configure-ai-gateway.sh" "$repo_root/infra
     'TracesIngestionEndpoint' \
     '3913510d-42f4-4e42-8a64-420c390055eb' \
     'OpenTelemetry' \
-    'credentials' \
+    '2026-11-01' \
+    'properties.authentication.managedIdentity.resource' \
+    'telemetryExporterType' \
+    'toolServerType' \
+    'authentication' \
     'managedIdentity' \
     'https://monitor.azure.com' \
     'workspaces/default/telemetryExporters/applicationInsights'; do
@@ -330,6 +380,14 @@ for hook in "$repo_root/infra/scripts/configure-ai-gateway.sh" "$repo_root/infra
   done
   if grep -Eq 'listSecrets|listValues|Api-Key|azd env set AZURE_AI_GATEWAY_API_KEY' "$hook"; then
     echo "Postprovision must not retrieve or save runtime keys." >&2
+    exit 1
+  fi
+  if grep -Eq 'properties\.foundry\.authentication|properties\.kind|failureMode|credentials' "$hook"; then
+    echo "Gateway hooks must not use preview provider, exporter, or ToolServer wire shapes." >&2
+    exit 1
+  fi
+  if grep -Eq 'applicationInsights[\\"]*:|^[[:space:]]+applicationInsights[[:space:]]*=' "$hook"; then
+    echo "The OpenTelemetry exporter must not supply a second exporter configuration." >&2
     exit 1
   fi
 done

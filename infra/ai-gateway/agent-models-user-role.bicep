@@ -5,18 +5,18 @@ param aliasResourceName string
 param agentPrincipalId string
 
 #disable-next-line BCP081
-resource gateway 'Microsoft.ApiManagement/aigateways@2025-09-01-preview' existing = {
+resource gateway 'Microsoft.ApiManagement/aigateways@2026-11-01' existing = {
   name: gatewayName
 }
 
 #disable-next-line BCP081
-resource workspace 'Microsoft.ApiManagement/aigateways/workspaces@2025-09-01-preview' existing = {
+resource workspace 'Microsoft.ApiManagement/aigateways/workspaces@2026-11-01' existing = {
   parent: gateway
   name: 'default'
 }
 
 #disable-next-line BCP081
-resource modelAlias 'Microsoft.ApiManagement/aigateways/workspaces/aliases@2025-09-01-preview' existing = {
+resource modelAlias 'Microsoft.ApiManagement/aigateways/workspaces/aliases@2026-11-01' existing = {
   parent: workspace
   name: aliasResourceName
 }
