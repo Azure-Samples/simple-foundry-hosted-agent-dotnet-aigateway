@@ -94,17 +94,13 @@ function Test-NotFoundError($Text) {
     return $Text -match "(^|[^0-9])404([^0-9]|$)|ResourceNotFound|NotFound"
 }
 
-function Invoke-AzRestGet($Uri, $Query = "") {
+function Invoke-AzRestGet($Uri) {
     $errorFile = [IO.Path]::GetTempFileName()
     try {
-        if ([string]::IsNullOrWhiteSpace($Query)) {
-            $output = & az rest --method get --uri $Uri -o none 2>$errorFile
-        } else {
-            $output = & az rest --method get --uri $Uri --query $Query -o tsv 2>$errorFile
-        }
+        $output = & az rest --method get --uri $Uri -o json 2>$errorFile
         $exitCode = $LASTEXITCODE
         if ($exitCode -eq 0) {
-            return @{ Exists = $true; Output = ([string]($output | Out-String)).Trim() }
+            return @{ Exists = $true; Output = ($output | Out-String | ConvertFrom-Json) }
         }
         $errorText = Get-Content $errorFile -Raw -ErrorAction SilentlyContinue
         if (Test-NotFoundError $errorText) {
@@ -142,51 +138,58 @@ function Test-DeterministicShape($CandidateName, $CandidateGroup) {
 }
 
 function Find-LiveGateway {
-    $candidateLines = & az resource list `
+    $candidateJson = & az resource list `
         --subscription $subscriptionId `
         --resource-type Microsoft.ApiManagement/aigateways `
-        --query "[?tags.`"azd-env-name`"=='$environmentName' && sku.name=='Standard'].[name,resourceGroup,location]" `
-        -o tsv
+        -o json
     if ($LASTEXITCODE -ne 0) {
         throw "AI Gateway lifecycle error: could not discover AI Gateway resources for azd environment $environmentName."
     }
     $candidates = @()
-    foreach ($line in @($candidateLines)) {
-        if ([string]::IsNullOrWhiteSpace($line)) { continue }
-        $parts = $line -split "`t"
-        if ($parts.Count -lt 3) { continue }
-        if (-not (Test-DeterministicShape $parts[0] $parts[1])) {
-            throw "AI Gateway lifecycle error: refusing the tagged AI Gateway $($parts[1])/$($parts[0]) because it does not match the deterministic environment naming shape."
+    foreach ($candidate in @($candidateJson | Out-String | ConvertFrom-Json)) {
+        if ($candidate.tags.'azd-env-name' -cne $environmentName -or $candidate.sku.name -cne "Standard") { continue }
+        if (-not (Test-DeterministicShape $candidate.name $candidate.resourceGroup)) {
+            throw "AI Gateway lifecycle error: refusing the tagged AI Gateway $($candidate.resourceGroup)/$($candidate.name) because it does not match the deterministic environment naming shape."
         }
-        $candidates += ,$parts
+        $candidates += $candidate
     }
     if ($candidates.Count -gt 1) {
         throw "AI Gateway lifecycle error: found multiple AI Gateways tagged azd-env-name=$environmentName; set AI_GATEWAY_NAME and AI_GATEWAY_RESOURCE_GROUP explicitly."
     }
     if ($candidates.Count -eq 0) { return $false }
-    $script:gatewayName = $candidates[0][0]
-    $script:resourceGroup = $candidates[0][1]
-    $script:gatewayLocation = $candidates[0][2]
+    $script:gatewayName = $candidates[0].name
+    $script:resourceGroup = $candidates[0].resourceGroup
+    $script:gatewayLocation = $candidates[0].location
     return $true
 }
 
 function Find-RecentIdentityFailure {
     $script:recentFailureId = ""
-    $deploymentLines = & az deployment sub list `
+    $deploymentJson = & az deployment sub list `
         --subscription $subscriptionId `
-        --query "[?properties.provisioningState=='Failed'] | sort_by(@, &properties.timestamp) | reverse(@)[:$recentDeploymentLimit].name" `
-        -o tsv 2>$null
+        -o json 2>$null
     if ($LASTEXITCODE -ne 0) {
         throw "AI Gateway lifecycle error: could not inspect recent subscription deployment failures for managed-identity recovery."
     }
-    foreach ($deploymentName in @($deploymentLines)) {
+    $deployments = @($deploymentJson | Out-String | ConvertFrom-Json) |
+        Where-Object { $_.properties.provisioningState -ceq "Failed" } |
+        Sort-Object { $_.properties.timestamp } -Descending |
+        Select-Object -First $recentDeploymentLimit
+    foreach ($deployment in $deployments) {
+        $deploymentName = $deployment.name
         if ([string]::IsNullOrWhiteSpace($deploymentName)) { continue }
-        $operationTargetLines = & az deployment operation sub list `
+        $operationJson = & az deployment operation sub list `
             --subscription $subscriptionId `
             --name $deploymentName `
-            --query "[?contains(to_string(properties.statusMessage), 'FailedIdentityOperation') || contains(to_string(properties.statusMessage), 'ActivationFailed')].properties.targetResource.id" `
-            -o tsv 2>$null
-        foreach ($targetId in @($operationTargetLines)) {
+            -o json 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            throw "AI Gateway lifecycle error: could not inspect operations for subscription deployment $deploymentName."
+        }
+        $operations = @($operationJson | Out-String | ConvertFrom-Json) | Where-Object {
+            ($_.properties.statusMessage | ConvertTo-Json -Depth 30 -Compress) -cmatch "FailedIdentityOperation|ActivationFailed"
+        }
+        foreach ($operation in $operations) {
+            $targetId = [string]$operation.properties.targetResource.id
             if ([string]::IsNullOrWhiteSpace($targetId) -or $targetId -eq "null") { continue }
             $segments = $targetId.Trim("/") -split "/"
             if ($segments.Count -lt 8) { continue }
@@ -195,14 +198,19 @@ function Find-RecentIdentityFailure {
             $targetType = $segments[6]
             $targetName = $segments[7]
             if ($targetProvider -eq "Microsoft.Resources" -and $targetType -eq "deployments") {
-                $nestedTargetLines = & az deployment operation group list `
+                $nestedJson = & az deployment operation group list `
                     --subscription $subscriptionId `
                     --resource-group $targetGroup `
                     --name $targetName `
-                    --query "[?contains(to_string(properties.statusMessage), 'FailedIdentityOperation') || contains(to_string(properties.statusMessage), 'ActivationFailed')].properties.targetResource.id" `
-                    -o tsv 2>$null
-                foreach ($nestedTargetId in @($nestedTargetLines)) {
-                    if (Use-FailureTarget $nestedTargetId "${deploymentName}:${targetId}") { return $true }
+                    -o json 2>$null
+                if ($LASTEXITCODE -ne 0) {
+                    throw "AI Gateway lifecycle error: could not inspect operations for resource-group deployment $targetName."
+                }
+                $nestedOperations = @($nestedJson | Out-String | ConvertFrom-Json) | Where-Object {
+                    ($_.properties.statusMessage | ConvertTo-Json -Depth 30 -Compress) -cmatch "FailedIdentityOperation|ActivationFailed"
+                }
+                foreach ($nestedOperation in $nestedOperations) {
+                    if (Use-FailureTarget ([string]$nestedOperation.properties.targetResource.id) "${deploymentName}:${targetId}") { return $true }
                 }
             } elseif (Use-FailureTarget $targetId $deploymentName) {
                 return $true
@@ -227,12 +235,15 @@ function Use-FailureTarget($TargetId, $DeploymentId) {
         -not (Test-DeterministicShape $targetName $targetGroup)) {
         return $false
     }
-    $groupOwner = [string](& az group show `
+    $groupJson = & az group show `
         --subscription $subscriptionId `
         --name $targetGroup `
-        --query "tags.`"azd-env-name`"" `
-        -o tsv 2>$null)
+        -o json 2>$null
     $groupLookupSucceeded = $LASTEXITCODE -eq 0
+    $groupOwner = ""
+    if ($groupLookupSucceeded) {
+        $groupOwner = [string]($groupJson | Out-String | ConvertFrom-Json).tags.'azd-env-name'
+    }
     if ($groupLookupSucceeded -and
         -not [string]::IsNullOrWhiteSpace($groupOwner) -and
         $groupOwner -ne "null" -and
@@ -254,18 +265,19 @@ function Update-ResourceUris {
 }
 
 function Get-LiveRecord {
-    $result = Invoke-AzRestGet $serviceUri "join('|', [to_string(properties.provisioningState), to_string(sku.name), to_string(tags.`"azd-env-name`"), to_string(location), to_string(properties.targetProvisioningState)])"
+    $result = Invoke-AzRestGet $serviceUri
     if (-not $result.Exists) { return $null }
-    $parts = $result.Output -split "\|", 5
-    if ($parts.Count -lt 5) {
+    $gateway = $result.Output
+    if ([string]::IsNullOrWhiteSpace($gateway.properties.provisioningState) -or
+        [string]::IsNullOrWhiteSpace($gateway.sku.name)) {
         throw "AI Gateway lifecycle error: Azure returned an incomplete record for $resourceGroup/$gatewayName."
     }
     return @{
-        State = $parts[0].Trim('"')
-        Sku = $parts[1].Trim('"')
-        Owner = $parts[2].Trim('"')
-        Location = $parts[3].Trim('"')
-        TargetState = $parts[4].Trim('"')
+        State = [string]$gateway.properties.provisioningState
+        Sku = [string]$gateway.sku.name
+        Owner = [string]$gateway.tags.'azd-env-name'
+        Location = [string]$gateway.location
+        TargetState = [string]$gateway.properties.targetProvisioningState
     }
 }
 
@@ -345,14 +357,17 @@ if (-not [string]::IsNullOrWhiteSpace($markerEnvironmentName) -and $markerEnviro
     throw "AI Gateway lifecycle error: the lifecycle marker belongs to azd environment $markerEnvironmentName, not $environmentName."
 }
 
-$accountSubscription = [string](& az account show --query id -o tsv 2>$null)
-if ($LASTEXITCODE -ne 0) { $accountSubscription = "" }
 $subscriptionId = First-Value @(
     $env:AZURE_SUBSCRIPTION_ID,
     (Get-AzdValue "AZURE_SUBSCRIPTION_ID"),
-    (Get-MarkerValue "subscription_id"),
-    $accountSubscription
+    (Get-MarkerValue "subscription_id")
 )
+if ([string]::IsNullOrWhiteSpace($subscriptionId)) {
+    $accountJson = & az account show -o json 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $subscriptionId = [string]($accountJson | Out-String | ConvertFrom-Json).id
+    }
+}
 if ([string]::IsNullOrWhiteSpace($subscriptionId)) {
     throw "AI Gateway lifecycle error: AZURE_SUBSCRIPTION_ID is required."
 }

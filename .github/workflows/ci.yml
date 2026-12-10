@@ -64,3 +64,13 @@ jobs:
 
       - name: Build container image
         run: docker build --tag simple-foundry-hosted-agent-dotnet-aigateway:ci -f agent/Dockerfile agent
+
+  windows-hooks:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Test PowerShell hooks through az.cmd
+        shell: bash
+        run: bash tests/test-apim-lifecycle.sh

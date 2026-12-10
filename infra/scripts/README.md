@@ -33,6 +33,11 @@ bound can be adjusted with
 `APIM_LIFECYCLE_IDENTITY_SETTLE_SECONDS`, and
 `APIM_LIFECYCLE_OPERATION_TIMEOUT_SECONDS`.
 
+The PowerShell hooks read Azure CLI JSON and filter it in PowerShell. They do
+not pass query expressions through Windows `az.cmd`, which can strip quoted
+property names and reinterpret shell operators. Optional resource and login
+probes check native exit codes explicitly.
+
 ## Postprovision Gateway configuration
 
 [`configure-ai-gateway.sh`](configure-ai-gateway.sh) and
