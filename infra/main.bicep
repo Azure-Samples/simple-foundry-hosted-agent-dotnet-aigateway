@@ -104,10 +104,10 @@ param githubMcpServerUrl string = 'https://api.githubcopilot.com/mcp/'
 param githubMcpTools string = 'list_pull_requests,list_issues,actions_list'
 
 @description('Backing Foundry model name for the efficient mini deployment.')
-param miniModelName string = 'gpt-5.4-mini'
+param miniModelName string = 'gpt-5-mini'
 
 @description('Foundry version for the mini model deployment.')
-param miniModelVersion string = '2026-03-17'
+param miniModelVersion string = '2025-08-07'
 
 @description('ARM-safe deployment and Gateway catalog name for the mini model.')
 param miniModelDeploymentName string = 'gpt-mini-latest'
@@ -275,8 +275,6 @@ module aiGateway './ai-gateway/main.bicep' = {
     foundryAgentsResourceGroupName: foundryAgentsRg.name
     foundryAgentsAccountName: foundryAgents.outputs.aiServicesName
     foundryAgentsProjectName: foundryAgents.outputs.aiProjectName
-    foundryAgentsAccountPrincipalId: foundryAgents.outputs.aiServicesPrincipalId
-    foundryAgentsProjectPrincipalId: foundryAgents.outputs.aiProjectPrincipalId
     principalId: principalId
     backendSubnetResourceId: backendSubnetResourceId
     allowedCallerCidrRanges: allowedCallerCidrRanges
@@ -299,7 +297,6 @@ module aiGateway './ai-gateway/main.bicep' = {
       resourceId: foundryModels.outputs.modelDeploymentIds[i]
       modelName: deployment.modelName
       modelVersion: deployment.modelVersion
-      apiFormat: 'OpenAIChatCompletions'
       tokenLimit: deployment.capacity * 1000
       costLimit: 10
       contentSafetySeverity: 'Medium'
@@ -331,9 +328,7 @@ module aiGateway './ai-gateway/main.bicep' = {
     toolServerConfigs: empty(githubMcpAuthorization) ? {} : {
       github: {
         displayName: 'GitHub repository digest'
-        description: 'Read-only GitHub tools for repository digests.'
-        type: 'mcp'
-        failureMode: 'failClosed'
+        toolServerType: 'mcp'
         policies: concat(
           [
             {
@@ -358,23 +353,28 @@ module aiGateway './ai-gateway/main.bicep' = {
           {
             namespace: 'github'
             kind: 'mcp'
+            mode: 'failClosed'
             mcp: {
-              url: githubMcpServerUrl
+              endpoint: {
+                url: githubMcpServerUrl
+              }
               transport: 'streamableHttp'
             }
-            credentials: {
-              type: 'header'
-              headers: {
-                Authorization: [
-                  githubMcpAuthorization
-                ]
-                'X-MCP-Readonly': [
-                  'true'
-                ]
-                'X-MCP-Tools': [
-                  githubMcpTools
-                ]
-              }
+            authentication: {
+              headers: [
+                {
+                  name: 'Authorization'
+                  value: githubMcpAuthorization
+                }
+                {
+                  name: 'X-MCP-Readonly'
+                  value: 'true'
+                }
+                {
+                  name: 'X-MCP-Tools'
+                  value: githubMcpTools
+                }
+              ]
             }
           }
         ]
@@ -397,6 +397,7 @@ output PROJECT_ENDPOINT string = foundryAgents.outputs.projectEndpoint
 output FOUNDRY_PROJECT_ENDPOINT string = foundryAgents.outputs.projectEndpoint
 output AZURE_AI_PROJECT_ENDPOINT string = foundryAgents.outputs.projectEndpoint
 output AZURE_AI_PROJECT_ID string = foundryAgents.outputs.aiProjectResourceId
+output FOUNDRY_PROJECT_PRINCIPAL_ID string = foundryAgents.outputs.aiProjectPrincipalId
 output AZURE_CONTAINER_REGISTRY_ENDPOINT string = foundryAgents.outputs.containerRegistryEndpoint
 output AZURE_CONTAINER_REGISTRY_RESOURCE_ID string = foundryAgents.outputs.containerRegistryId
 output AZURE_CONTAINER_REGISTRY_NAME string = foundryAgents.outputs.containerRegistryName
@@ -414,6 +415,7 @@ output AI_GATEWAY_LOCATION string = aiGatewayLocation
 output AI_GATEWAY_RESOURCE_ID string = aiGateway.outputs.apimGatewayId
 output AI_GATEWAY_MODEL_ALIAS_IDS array = aiGateway.outputs.modelAliasIds
 output AI_GATEWAY_DEFAULT_MODEL_ALIAS_NAME string = aiGateway.outputs.defaultModelAliasName
+output AI_GATEWAY_DEFAULT_MODEL_ALIAS_RESOURCE_NAME string = aiGateway.outputs.defaultModelAliasResourceName
 output AI_GATEWAY_FOUNDRY_ROLE_ASSIGNMENT_NAME string = aiGateway.outputs.foundryUserRoleAssignmentName
 output AI_GATEWAY_FOUNDRY_ROLE_ASSIGNMENT_PRINCIPAL_ID string = aiGateway.outputs.gatewayPrincipalId
 output AI_GATEWAY_APP_INSIGHTS_ID string = aiGateway.outputs.appInsightsId

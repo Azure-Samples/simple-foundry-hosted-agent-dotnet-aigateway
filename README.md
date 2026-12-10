@@ -1,96 +1,86 @@
 # Daily Repo Digest with AI Gateway
 
-This .NET 10 sample runs a Microsoft Agent Framework repo digest agent in Foundry Hosted Agents. Its model calls use AI Gateway, and Foundry Toolbox routes read-only GitHub MCP calls through AI Gateway.
+Run a .NET 10 Agent Framework agent in Microsoft Foundry to summarize live GitHub repository activity. AI Gateway handles model calls and read-only GitHub MCP tools, with Microsoft Entra ID and resource-scoped access instead of runtime API keys.
+
+In this quickstart, you:
+
+- Deploy a hosted agent, AI Gateway, models, and a scheduled digest.
+- Invoke a digest of pull requests, issues, and failed workflows.
+- Run the same agent locally and choose a repository to follow.
+
+> **Prefer Python?** Use the [Python counterpart](https://github.com/Azure-Samples/simple-foundry-hosted-agent-python-aigateway).
 
 ## Prerequisites
 
 - [.NET SDK 10.0.302+](https://dotnet.microsoft.com/download/dotnet/10.0)
-- [Azure Developer CLI 1.27.0+](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/install-azd)
-- [GitHub CLI](https://cli.github.com/) signed in to `github.com`
-- [PowerShell 7](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell) on Windows or when using the PowerShell helper scripts
-- An Azure subscription with Foundry models and permissions to create resources
+- [Azure Developer CLI 1.27.0+](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/install-azd) and [Azure CLI 2.54+](https://learn.microsoft.com/cli/azure/install-azure-cli)
+- [GitHub CLI](https://cli.github.com/) with access to the repository you want to summarize
+- [PowerShell 7](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell) on Windows; [jq](https://jqlang.org/download/) on macOS or Linux
+- An Azure subscription with Foundry model quota and permissions to create resources and role assignments
 
-Install the Foundry azd extension:
+Install the Foundry extension:
 
 ```powershell
 azd ext install microsoft.foundry
 ```
 
-## Set up
+## 1. Clone and deploy the sample
 
 ```powershell
-gh auth status --hostname github.com
+git clone https://github.com/Azure-Samples/simple-foundry-hosted-agent-dotnet-aigateway.git
+cd simple-foundry-hosted-agent-dotnet-aigateway
+```
+
+```powershell
 azd up
 dotnet restore
 ```
 
-`azd up` uses your active `gh` login. You do not need to copy a GitHub token. Any login works for a quick test; the hook only **warns** (never fails) if the credential is broader than recommended. **For production and safety, strongly prefer a read-only, repo-scoped fine-grained token** — your CLI login is account-wide and the hook stores the credential in the cloud AI Gateway ToolServer. See [Tighten the GitHub credential to least privilege](docs/implementation-notes.md#tighten-the-github-credential-to-least-privilege), including the exact GitHub portal settings that fix a `403 Forbidden` / empty MCP results on a public repository you do not own (for example `microsoft/agent-framework`).
+The postprovision hook uses your active `gh` login for the GitHub ToolServer. You do not need to copy a token. The CLIs report missing authentication.
 
-If GitHub CLI is not signed in:
+For multiple GitHub accounts, select the login before deployment.
 
-```powershell
-gh auth login --hostname github.com
-```
-
-If you have more than one GitHub account, select one without copying its token:
+PowerShell:
 
 ```powershell
 $env:GITHUB_MCP_GH_USER = "your-github-login"
 azd up
 ```
 
-On macOS or Linux:
+Bash:
 
 ```bash
 GITHUB_MCP_GH_USER="your-github-login" azd up
 ```
 
-### GitHub credential permissions
+The hook warns without failing if the credential is broader than recommended. Use a read-only, repository-scoped token for production. See [Tighten the GitHub credential to least privilege](docs/implementation-notes.md#tighten-the-github-credential-to-least-privilege), including public-repository `403` troubleshooting.
 
-AI Gateway stores the selected GitHub credential in the ToolServer so it can call the three allowlisted GitHub MCP tools. For least privilege, use a dedicated fine-grained personal access token with:
+## 2. Invoke the hosted agent
 
-- Repository access limited to the repository configured by `GITHUB_REPOSITORY`.
-- Read-only repository permissions for Metadata, Actions, Issues, and Pull requests.
-- No organization or account permissions.
-
-The allowlisted tools do not require repository Contents access. GitHub enables Metadata read access automatically for fine-grained tokens.
-
-Set the token only for the provisioning command instead of saving it in this repository or the azd environment:
+After `azd up` and its hooks finish, request a digest:
 
 ```powershell
-$env:GH_TOKEN = "<fine-grained-token>"
-azd up
-Remove-Item Env:GH_TOKEN
+azd ai agent invoke "Create a concise daily repo digest for microsoft/agent-framework."
 ```
 
-```bash
-GH_TOKEN="<fine-grained-token>" azd up
+The scheduled routine runs at 9 AM Pacific time. Dispatch it immediately with:
+
+```powershell
+azd ai routine dispatch daily-repo-digest
 ```
 
-The provisioning hook runs an advisory (non-blocking) check of read access to the configured repository, pull requests, issues, and workflow runs before updating the ToolServer, warning rather than failing when the credential is broad or cannot read an endpoint. It never prints the token, removes legacy token values from the azd environment, configures `failureMode: failClosed`, sends `X-MCP-Readonly: true`, and restricts the ToolServer to `list_pull_requests`, `list_issues`, and `actions_list`. Agent middleware overwrites repository arguments on every tool call so callers cannot use the stored credential against another repository. These controls restrict how the sample uses the credential, but they cannot remove permissions already granted to the token. To tighten a broad login to a repo-scoped, read-only token, follow [Tighten the GitHub credential to least privilege](docs/implementation-notes.md#tighten-the-github-credential-to-least-privilege).
+## 3. Run the agent locally
 
-## Use the Gateway from the GitHub Copilot app
+### Windows PowerShell
 
-Configure the GitHub Copilot app custom model provider with:
-
-- Base URL: `<AZURE_AI_GATEWAY_ENDPOINT with its trailing slash removed>/default/models/openai/v1`
-- Model: the `AZURE_AI_GATEWAY_MODEL` deployment name, `gpt-latest` by default
-- Custom header: `Api-Key: <AZURE_AI_GATEWAY_API_KEY>`
-
-Pass the Gateway key through the explicit `Api-Key` custom header. Do not rely on an API key field that converts the value to `Authorization: Bearer`; the AI Gateway runtime does not accept bearer-wrapped Gateway API keys.
-
-## Run locally
-
-### Windows
-
-Create `.env` from the selected azd environment and start the agent:
+Create local settings from your selected azd environment and start the agent:
 
 ```powershell
 pwsh ./scripts/create-dev-env.ps1
 dotnet run --project agent/FoundryHostedAgent.AIGateway.csproj
 ```
 
-In another terminal, request a digest:
+In another terminal:
 
 ```powershell
 $body = @{
@@ -113,14 +103,12 @@ dotnet run --project chat/FoundryHostedAgent.AIGateway.Chat.csproj
 
 ### macOS or Linux
 
-Create `.env` from the selected azd environment and start the agent:
-
 ```bash
 ./scripts/create-dev-env.sh
 dotnet run --project agent/FoundryHostedAgent.AIGateway.csproj
 ```
 
-In another terminal, request a digest:
+In another terminal:
 
 ```bash
 curl -sS -X POST http://localhost:8088/responses \
@@ -134,40 +122,26 @@ Or use the console client:
 dotnet run --project chat/FoundryHostedAgent.AIGateway.Chat.csproj
 ```
 
-## Deploy
-
-```powershell
-azd up
-azd ai agent invoke "Create a concise daily repo digest for microsoft/agent-framework."
-```
-
-If Azure leaves a failed AI Gateway after an activation or managed identity conflict, rerun `azd up`. The preprovision hook preserves healthy gateways and validates environment ownership before cleanup. When gateway outputs are incomplete and live discovery finds nothing, a bounded search of recent failed subscription and nested resource-group deployments can recover the gateway identity from matching activation or identity errors. Nonterminal live gateways still fail closed. Cleanup waits for deletion and managed identity settling without purging legacy APIM `deletedservices` records. `azd down` uses the same bounded cleanup and settle process.
-
-Run the scheduled digest immediately:
-
-```powershell
-azd ai routine dispatch daily-repo-digest
-```
-
-## Change the agent repository
+## 4. Choose a repository
 
 ```powershell
 azd env set GITHUB_REPOSITORY "owner/repo"
 azd provision
 ```
 
-The default is `microsoft/agent-framework`. The agent enforces this setting for every GitHub tool call. The included scheduled routine keeps its explicit `microsoft/agent-framework` prompt.
+The default is `microsoft/agent-framework`; the agent enforces the configured repository on every tool call. Update `services.daily-repo-digest.action.input` in `azure.yaml` to change the scheduled prompt, then run `azd deploy daily-repo-digest`.
 
 ## How it works
 
-Start with [`agent/DailyRepoDigestAgent.cs`](agent/DailyRepoDigestAgent.cs). It contains the instructions, AI Gateway model configuration, and Agent Framework construction in one place, matching the role of the Python agent module.
+- [`agent/DailyRepoDigestAgent.cs`](agent/DailyRepoDigestAgent.cs) keeps agent instructions, defaults, AI Gateway authentication, and agent construction together.
+- [`agent/GitHubMcpMiddleware.cs`](agent/GitHubMcpMiddleware.cs) constrains repository arguments and compacts GitHub results.
+- [`agent/Program.cs`](agent/Program.cs) registers the Foundry Responses server through the host builder and maps the Responses and readiness endpoints.
+- AI Gateway is the hub between the hosted agent and its model and GitHub spokes. Model requests use the Responses route; Foundry Toolbox routes the three read-only GitHub tools through the gateway. The GitHub credential stays in the ToolServer.
 
-[`agent/GitHubMcpMiddleware.cs`](agent/GitHubMcpMiddleware.cs) normalizes GitHub tool arguments before invocation and compacts results after invocation. [`agent/Program.cs`](agent/Program.cs) is the minimal API host.
+See [implementation notes](docs/implementation-notes.md) for authentication, RBAC, guardrails, lifecycle recovery, and monitoring. See [infrastructure](infra/README.md) for deployment modules, model defaults, and hook responsibilities.
 
-The OpenAI SDK requires a credential, but AI Gateway authenticates model requests with an `Api-Key` header. `DailyRepoDigestAgent` uses the built-in `ApiKeyAuthenticationPolicy` to add that header without creating a separate application concern.
+## Clean up resources
 
-Infrastructure uses standalone `Microsoft.ApiManagement/aigateways@2025-09-01-preview` with the `Consumption` SKU. The default `gpt-latest` alias routes through `primary-router`: `gpt-6.1-sol` -> `gpt-6-sol` -> `gpt-5.4-mini` (deployment names `gpt-6-1-sol`, `gpt-6-sol`, and `gpt-5-4-mini`). The `gpt-mini-latest` alias uses `mini-router` to select the mini deployment directly.
-
-See [`infra/README.md`](infra/README.md) for deployment modules, model defaults, and hook responsibilities.
-
-See [`docs/implementation-notes.md`](docs/implementation-notes.md) for architecture, authentication, AI Gateway contracts, security boundaries, configuration, monitoring, and deployment details.
+```powershell
+azd down --force --purge
+```

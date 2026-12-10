@@ -1,0 +1,32 @@
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directories:
+      - /agent
+      - /chat
+      - /tests/FoundryHostedAgent.AIGateway.Tests
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      nuget:
+        patterns:
+          - "*"
+  - package-ecosystem: docker
+    directory: /agent
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      docker:
+        patterns:
+          - "*"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      github-actions:
+        patterns:
+          - "*"

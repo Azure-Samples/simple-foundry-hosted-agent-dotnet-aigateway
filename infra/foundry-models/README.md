@@ -14,7 +14,7 @@ The sample's default deployment set is:
 | --- | --- | --- | --- | --- |
 | `gpt-latest` | `gpt-6.1-sol` | `2026-09-29` | `GlobalStandard` | 20 |
 | `gpt-6-sol` | `gpt-6-sol` | `2026-09-22` | `GlobalStandard` | 20 |
-| `gpt-mini-latest` | `gpt-5.4-mini` | `2026-03-17` | `GlobalStandard` | 200 |
+| `gpt-mini-latest` | `gpt-5-mini` | `2025-08-07` | `GlobalStandard` | 200 |
 
 The subscription-scoped [`../main.bicep`](../main.bicep) provides this array
 automatically. For an independent deployment, create a resource group and pass
@@ -32,7 +32,7 @@ az deployment group create \
                modelDeployments='[
                  {"deploymentName":"gpt-latest","modelName":"gpt-6.1-sol","modelFormat":"OpenAI","modelVersion":"2026-09-29","skuName":"GlobalStandard","capacity":20},
                  {"deploymentName":"gpt-6-sol","modelName":"gpt-6-sol","modelFormat":"OpenAI","modelVersion":"2026-09-22","skuName":"GlobalStandard","capacity":20},
-                 {"deploymentName":"gpt-mini-latest","modelName":"gpt-5.4-mini","modelFormat":"OpenAI","modelVersion":"2026-03-17","skuName":"GlobalStandard","capacity":200}
+                 {"deploymentName":"gpt-mini-latest","modelName":"gpt-5-mini","modelFormat":"OpenAI","modelVersion":"2025-08-07","skuName":"GlobalStandard","capacity":200}
                ]'
 ```
 

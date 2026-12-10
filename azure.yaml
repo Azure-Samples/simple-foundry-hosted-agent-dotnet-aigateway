@@ -2,9 +2,9 @@
 
 requiredVersions:
     extensions:
-        azure.ai.agents: '>=0.1.34-preview'
-        azure.ai.routines: '>=1.0.0-beta.1'
-        microsoft.foundry: '>=1.0.0-beta.1'
+        azure.ai.agents: '>=1.3.0'
+        azure.ai.routines: '>=1.0.0'
+        microsoft.foundry: '>=1.3.0'
 name: dailydigest
 metadata:
     template: simple-foundry-hosted-agent-dotnet-aigateway@1.0.0
@@ -16,15 +16,15 @@ services:
         uses:
             - simple-foundry-hosted-agent-dotnet-aigateway
         action:
-            agent_name: simple-foundry-hosted-agent-dotnet-aigateway
+            agentName: simple-foundry-hosted-agent-dotnet-aigateway
             input: Create a concise daily repo digest for microsoft/agent-framework.
             type: invoke_agent_responses_api
         description: Create a daily repo digest at 9 AM Pacific time.
         enabled: true
         triggers:
             default:
-                cron_expression: 0 9 * * *
-                time_zone: America/Los_Angeles
+                cronExpression: 0 9 * * *
+                timeZone: America/Los_Angeles
                 type: schedule
     simple-foundry-hosted-agent-dotnet-aigateway:
         project: ./agent
@@ -34,8 +34,7 @@ services:
             remoteBuild: true
         uses:
             - ai-project
-        config:
-            startupCommand: dotnet FoundryHostedAgent.AIGateway.dll
+        startupCommand: dotnet FoundryHostedAgent.AIGateway.dll
         container:
             resources:
                 cpu: "0.5"
@@ -48,8 +47,6 @@ services:
               value: ${AZURE_AI_GATEWAY_MODEL}
             - name: AZURE_AI_GATEWAY_MINI_MODEL
               value: ${AZURE_AI_GATEWAY_MINI_MODEL}
-            - name: AZURE_AI_GATEWAY_API_KEY
-              value: ${AZURE_AI_GATEWAY_API_KEY}
             - name: TOOLBOX_ENDPOINT
               value: ${TOOLBOX_ENDPOINT}
             - name: TOOLBOX_NAME
@@ -75,6 +72,22 @@ infra:
     path: infra
     module: main
 hooks:
+    postup:
+        windows:
+            shell: pwsh
+            run: ./infra/scripts/show-next-steps.ps1
+            interactive: true
+        posix:
+            shell: sh
+            run: bash ./infra/scripts/show-next-steps.sh
+            interactive: true
+    postdeploy:
+        windows:
+            shell: pwsh
+            run: ./infra/scripts/configure-hosted-agent-rbac.ps1
+        posix:
+            shell: sh
+            run: bash ./infra/scripts/configure-hosted-agent-rbac.sh
     postdown:
         windows:
             shell: pwsh

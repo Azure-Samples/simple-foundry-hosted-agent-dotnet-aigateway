@@ -35,10 +35,10 @@ function Quote-EnvValue($Value) {
 }
 
 $endpoint = Require-AzdValue "AZURE_AI_GATEWAY_ENDPOINT"
-$gatewayKey = Require-AzdValue "AZURE_AI_GATEWAY_API_KEY"
 $model = Require-AzdValue "AZURE_AI_GATEWAY_MODEL"
 $miniModel = Require-AzdValue "AZURE_AI_GATEWAY_MINI_MODEL"
 $toolboxEndpoint = Require-AzdValue "TOOLBOX_ENDPOINT"
+$projectEndpoint = Require-AzdValue "FOUNDRY_PROJECT_ENDPOINT"
 $toolboxName = Require-AzdValue "TOOLBOX_NAME"
 $repository = Get-AzdValue "GITHUB_REPOSITORY"
 if ([string]::IsNullOrWhiteSpace($repository)) {
@@ -47,11 +47,11 @@ if ([string]::IsNullOrWhiteSpace($repository)) {
 
 $lines = @(
     "AZURE_AI_GATEWAY_ENDPOINT=$(Quote-EnvValue $endpoint)"
-    "AZURE_AI_GATEWAY_API_KEY=$(Quote-EnvValue $gatewayKey)"
     "AZURE_AI_GATEWAY_MODEL=$(Quote-EnvValue $model)"
     "AZURE_AI_GATEWAY_MINI_MODEL=$(Quote-EnvValue $miniModel)"
     ""
     "TOOLBOX_ENDPOINT=$(Quote-EnvValue $toolboxEndpoint)"
+    "FOUNDRY_PROJECT_ENDPOINT=$(Quote-EnvValue $projectEndpoint)"
     "TOOLBOX_NAME=$(Quote-EnvValue $toolboxName)"
     ""
     "GITHUB_REPOSITORY=$(Quote-EnvValue $repository)"
