@@ -2,6 +2,12 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if ! grep -Fxq '        startupCommand: dotnet FoundryHostedAgent.AIGateway.dll' "$repo_root/azure.yaml" ||
+   grep -Eq '^[[:space:]]*config:' "$repo_root/azure.yaml"; then
+  echo "The hosted agent must use service-level startupCommand without a nested config block." >&2
+  exit 1
+fi
+
 test_dir="$(mktemp -d)"
 trap 'rm -rf "$test_dir"' EXIT
 mkdir "$test_dir/bin"

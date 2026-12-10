@@ -6,7 +6,7 @@ ENV ASPNETCORE_URLS=http://+:8088
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY FoundryHostedAgent.AIGateway.csproj .
-RUN dotnet restore --source https://packagefeedproxy.microsoft.io/nuget/v3/index.json
+RUN dotnet restore
 COPY . .
 RUN dotnet publish FoundryHostedAgent.AIGateway.csproj \
     --configuration Release \

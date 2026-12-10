@@ -56,7 +56,7 @@ The hosted runtime injects `FOUNDRY_PROJECT_ENDPOINT`. `AddFoundryToolboxes` der
 
 The deployment hook obtains the active GitHub CLI token without printing it or saving it to the azd environment. A dedicated fine-grained token is the safest option. Restrict it to the repository configured by `GITHUB_REPOSITORY`, grant read-only Metadata, Actions, Issues, and Pull requests permissions, and grant no organization or account permissions. Contents access is not required by the allowlisted tools.
 
-Before updating the ToolServer, the hook validates the `owner/repository` format, then runs an advisory, non-blocking credential check. It warns without failing when the selected credential is broader than the recommended least-privilege token, or when a fine-grained token cannot read repository metadata, pull requests, issues, or workflow runs. This preserves the documented `gh auth status; azd up` flow with an existing login. Use a read-only, repository-scoped token. Agent middleware overwrites repository arguments on every tool call with the configured owner and repository. The hook cannot determine whether the credential has extra permissions, so the person provisioning the sample remains responsible for limiting the token at issuance. See [Tighten the GitHub credential to least privilege](#tighten-the-github-credential-to-least-privilege).
+Before updating the ToolServer, the hook validates the `owner/repository` format, then runs an advisory, non-blocking credential check. It warns without failing when the selected credential is broader than the recommended least-privilege token, or when a fine-grained token cannot read repository metadata, pull requests, issues, or workflow runs. This preserves the documented `azd up` flow with an existing login. Use a read-only, repository-scoped token. Agent middleware overwrites repository arguments on every tool call with the configured owner and repository. The hook cannot determine whether the credential has extra permissions, so the person provisioning the sample remains responsible for limiting the token at issuance. See [Tighten the GitHub credential to least privilege](#tighten-the-github-credential-to-least-privilege).
 
 The ToolServer sends these headers:
 
@@ -265,7 +265,7 @@ After `azd provision`, run `scripts/create-dev-env.sh` or `scripts/create-dev-en
 
 ## Deployment packaging
 
-The Docker image uses a .NET 10 SDK build stage and a .NET 10 ASP.NET runtime stage. Package restore uses the Microsoft mirror at https://packagefeedproxy.microsoft.io/nuget/v3/index.json. The service listens on port 8088 through `ASPNETCORE_URLS`.
+The Docker image uses a .NET 10 SDK build stage and a .NET 10 ASP.NET runtime stage. The service listens on port 8088 through `ASPNETCORE_URLS`.
 
 `.agentignore` excludes tests, local state, and deployment metadata from the hosted-agent package. `.dockerignore` excludes the same development-only surfaces from the Docker build context.
 

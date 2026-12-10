@@ -21,9 +21,6 @@ azd ext install microsoft.foundry
 ## Set up
 
 ```powershell
-gh auth status --hostname github.com
-az login --scope https://ai.gateway.azure.com/Data.All
-azd auth login
 azd up
 dotnet restore
 ```

@@ -16,6 +16,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Reject private package feeds
+        run: |
+          if git grep -n "packagefeed""proxy"; then
+            echo "Public sample files must not reference private package feeds." >&2
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              exit "$status"
+            fi
+          fi
+
+      - name: Set up azd
+        uses: Azure/setup-azd@413f112a14d9b57e38ed09d704c451124cd4ff08 # v2
+
+      - name: Validate agent definition
+        run: |
+          azd ext install microsoft.foundry
+          azd env new ci --no-prompt
+          azd env set FOUNDRY_PROJECT_ENDPOINT https://example.invalid/api/projects/ci
+          azd env set TOOLBOX_ENDPOINT https://example.invalid/api/projects/ci
+          azd ai agent doctor --local-only | tee "$RUNNER_TEMP/agent-doctor.log"
+          grep -Fq '(✓) agent definition valid (per service)' "$RUNNER_TEMP/agent-doctor.log"
+
       - name: Set up .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
