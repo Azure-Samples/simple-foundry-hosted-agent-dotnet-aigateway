@@ -303,6 +303,33 @@ public sealed class GitHubMcpMiddlewareTests
     }
 
     [Fact]
+    public async Task AgentStreamsResponsesThroughGateway()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["AZURE_AI_GATEWAY_ENDPOINT"] = "https://aigw.example.com/"
+            })
+            .Build();
+        var handler = new RecordingHttpMessageHandler(streamResponse: true);
+        var agent = DailyRepoDigestAgent.Build(configuration, new RecordingTokenCredential("entra-token"),
+            new HttpClientPipelineTransport(new HttpClient(handler)));
+        var text = new StringBuilder();
+
+        await foreach (var update in agent.RunStreamingAsync(
+            "hello", cancellationToken: TestContext.Current.CancellationToken))
+        {
+            text.Append(update.Text);
+        }
+
+        Assert.Equal("ok", text.ToString());
+        using var request = JsonDocument.Parse(handler.RequestBody!);
+        Assert.True(request.RootElement.GetProperty("stream").GetBoolean());
+        Assert.False(request.RootElement.GetProperty("store").GetBoolean());
+        Assert.Equal("Bearer entra-token", handler.AuthorizationHeader);
+    }
+
+    [Fact]
     public async Task GatewayClientUsesBearerToken()
     {
         var configuration = new ConfigurationBuilder()
@@ -437,7 +464,7 @@ public sealed class GitHubMcpMiddlewareTests
             ValueTask.FromResult(GetToken(requestContext, cancellationToken));
     }
 
-    private sealed class RecordingHttpMessageHandler : HttpMessageHandler
+    private sealed class RecordingHttpMessageHandler(bool streamResponse = false) : HttpMessageHandler
     {
         private const string ResponseJson =
             """
@@ -478,9 +505,16 @@ public sealed class GitHubMcpMiddlewareTests
             ApiKeyHeader = request.Headers.TryGetValues("Api-Key", out var apiKey)
                 ? string.Join(",", apiKey)
                 : null;
+            var response = streamResponse
+                ? "event: response.output_text.delta\n" +
+                  "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg-test\",\"output_index\":0,\"content_index\":0,\"delta\":\"ok\"}\n\n" +
+                  "event: response.completed\n" +
+                  $"data: {{\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{JsonNode.Parse(ResponseJson)!.ToJsonString()}}}\n\n"
+                : ResponseJson;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(ResponseJson, Encoding.UTF8, "application/json")
+                Content = new StringContent(response, Encoding.UTF8,
+                    streamResponse ? "text/event-stream" : "application/json")
             };
         }
     }

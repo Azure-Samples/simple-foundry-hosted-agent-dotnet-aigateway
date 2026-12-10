@@ -32,6 +32,8 @@ missing authentication. Keep `docker.remoteBuild: true` so azd builds in ACR.
 - PowerShell hooks must request Azure CLI JSON and use `ConvertFrom-Json` with native property access and filtering. Never pass JMESPath query arguments through Windows `az.cmd`.
 - Handle expected native-command nonzero exits explicitly on PowerShell 7.2 and 7.4+. Parse all PowerShell scripts with the AST parser and run lifecycle regressions on `windows-latest` through `.cmd` wrappers.
 - Never modify `.azure/` or `.env` in an active developer worktree. Use `mktemp -d` under `/tmp` for scratch azd checks.
+- Register Responses with `builder.AddFoundryResponses`, not the services-only overload. During Foundry Hosting or AgentServer upgrades, exercise startup and `/readiness` in both local and hosted modes with `FOUNDRY_HOSTING_ENVIRONMENT` and `FOUNDRY_PROJECT_ENDPOINT`; hosted-only registration guards do not run locally.
+- Run the mocked streaming-agent regression during OpenAI upgrades. Keep its Responses streaming API compatible with Agent Framework; build and readiness alone do not catch binary incompatibilities.
 
 ## Maintenance before every PR
 
@@ -81,7 +83,8 @@ bash -n scripts/create-dev-env.sh
 bash -n infra/scripts/configure-ai-gateway.sh
 bash -n infra/scripts/manage-ai-gateway-lifecycle.sh
 bash -n infra/scripts/configure-hosted-agent-rbac.sh
-docker build agent
+docker build --tag simple-foundry-hosted-agent-dotnet-aigateway:ci agent
+bash tests/test-container-startup.sh
 ```
 
 Do not run `azd up` or `azd down` unless the task explicitly includes changing Azure resources.

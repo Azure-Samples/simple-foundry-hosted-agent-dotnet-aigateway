@@ -82,3 +82,9 @@ The hook deploys `../ai-gateway/agent-models-user-role.bicep` to grant Models
 User only on the configured alias. It does not grant model access to the
 project identity or gateway-wide access to any caller. Allow RBAC propagation
 before invoking the deployed agent.
+
+## After deployment
+
+The interactive `postup` hook runs `show-next-steps.sh` or
+`show-next-steps.ps1` only after `azd up` and its deployment hooks succeed. It
+prints the hosted-agent invocation command from the README.

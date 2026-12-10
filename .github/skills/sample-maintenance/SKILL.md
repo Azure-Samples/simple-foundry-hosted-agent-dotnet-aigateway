@@ -54,6 +54,15 @@ adapt changed APIs; do not blindly upgrade test frameworks across breaking
 runner migrations. Update packages in the owning project and restore through
 the approved local source. Use neutral commit wording such as "Refresh packages".
 
+When updating `Microsoft.Agents.AI.Foundry.Hosting` or `Azure.AI.AgentServer`,
+exercise application and container startup plus `/readiness` in local and hosted
+modes. Set `FOUNDRY_HOSTING_ENVIRONMENT=hosted` and a test
+`FOUNDRY_PROJECT_ENDPOINT` for hosted checks. Local-only checks miss hosted
+registration guards. Register Responses through the host builder.
+Run the mocked streaming-agent regression as well. Responses streaming APIs
+can change incompatibly between OpenAI package versions even when build and
+readiness checks pass; keep the version compatible with Agent Framework.
+
 Run the hygiene script again, then the full validation commands in `AGENTS.md`.
 Exercise Windows hooks through `az.cmd`, not only POSIX stubs. Agent and routine
 schema checks must use current extensions, service-root `startupCommand`, and

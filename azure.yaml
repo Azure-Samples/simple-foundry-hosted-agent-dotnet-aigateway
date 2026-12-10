@@ -72,6 +72,15 @@ infra:
     path: infra
     module: main
 hooks:
+    postup:
+        windows:
+            shell: pwsh
+            run: ./infra/scripts/show-next-steps.ps1
+            interactive: true
+        posix:
+            shell: sh
+            run: bash ./infra/scripts/show-next-steps.sh
+            interactive: true
     postdeploy:
         windows:
             shell: pwsh

@@ -17,6 +17,20 @@ The hosted process does not call GitHub directly. The GitHub credential remains 
 
 `WebApplicationBuilder.Configuration` reads the existing environment variable names and supports the standard ASP.NET Core configuration providers. `WebApplicationBuilder.Services` remains the composition root for the agent and toolbox dependencies.
 
+Register Responses with `builder.AddFoundryResponses(...)`, the
+`IHostApplicationBuilder` overload. Hosted response storage and resilient-task
+storage must bind from the same configuration section. The services-only
+overload throws during hosted startup and leaves the session unready. Toolbox
+registration remains on `builder.Services`. Startup tests and container smoke
+checks exercise `/readiness` in local and hosted modes without calling Azure.
+
+OpenAI stays at `2.14.0`, the API used by Agent Framework `1.28.0` and
+`Microsoft.Extensions.AI.OpenAI` `10.11.0`. OpenAI `2.15.0` changes the Responses
+streaming binary API and throws `MissingMethodException` during hosted
+inference with this combination. The mocked streaming-agent test exercises
+that path during package updates; a successful build or readiness probe alone
+does not establish streaming compatibility.
+
 The host follows the [.NET 10 Minimal API guidance](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis?view=aspnetcore-10.0) where it applies to a framework-mapped protocol. MAF owns the route handlers, response types, endpoint metadata, health checks, and streaming behavior. The application therefore does not add controllers, app-owned route groups, typed results, OpenAPI, Problem Details, authentication, HTTPS redirection, CORS, or request timeouts around those endpoints. Foundry provides authenticated HTTPS ingress, while the container listens on HTTP behind that ingress. Adding generic API middleware would change protocol errors, streaming, or readiness behavior without adding an application-owned route.
 
 The agent is named `daily-repo-digest`. The hosted service and deployment resource are named `simple-foundry-hosted-agent-dotnet-aigateway`.
@@ -46,6 +60,23 @@ The local developer and hosted agent instance each receive AI Gateway Models Use
 
 The Foundry project identity receives AI Gateway Tools User (`dce03f8d-857f-4e40-a90d-67770fa6ecd2`) only on `workspaces/default/toolServers/github`. Its `aigw-github` connection uses `ProjectManagedIdentity` and audience `https://ai.gateway.azure.com`. Callers without the target resource's role receive `403`. Neither identity receives a gateway-wide runtime role.
 
+Check local delegated token availability without printing the credential:
+
+```bash
+az account get-access-token --scope https://ai.gateway.azure.com/Data.All --query expiresOn --output tsv
+```
+
+This prints only the expiry. The sample acquires and refreshes tokens in memory.
+An external client, including a custom model provider, must acquire and refresh
+Entra bearer tokens for the AI Gateway audience. Configure:
+
+- Base URL: `<AZURE_AI_GATEWAY_ENDPOINT with its trailing slash removed>/default/models/openai/v1`
+- Model: the `AZURE_AI_GATEWAY_MODEL` alias name, `gpt-latest` by default
+- Authentication: `Authorization: Bearer <Entra access token>`
+
+A gateway Owner must enable key access when keys are required; this sample has
+no key fallback.
+
 ## Foundry Toolbox authentication
 
 The hosted runtime injects `FOUNDRY_PROJECT_ENDPOINT`. `AddFoundryToolboxes` derives the toolbox MCP proxy endpoint from that project endpoint.
@@ -53,6 +84,12 @@ The hosted runtime injects `FOUNDRY_PROJECT_ENDPOINT`. `AddFoundryToolboxes` der
 `DefaultAzureCredential` excludes managed identity during local development. The local helpers include `FOUNDRY_PROJECT_ENDPOINT` so Toolbox discovery is enabled. In Foundry hosting, `FOUNDRY_HOSTING_ENVIRONMENT` is present and managed identity is enabled. The deployed app therefore uses managed identity for Foundry Toolbox and does not require a Foundry API key.
 
 ## GitHub MCP credential and read-only guardrails
+
+If GitHub CLI reports that you are not signed in, run:
+
+```powershell
+gh auth login --hostname github.com
+```
 
 The deployment hook obtains the active GitHub CLI token without printing it or saving it to the azd environment. A dedicated fine-grained token is the safest option. Restrict it to the repository configured by `GITHUB_REPOSITORY`, grant read-only Metadata, Actions, Issues, and Pull requests permissions, and grant no organization or account permissions. Contents access is not required by the allowlisted tools.
 
@@ -107,6 +144,19 @@ Avoid repository write, administration, organization administration, workflow wr
 ### 2. Apply the token from the command line
 
 Re-run provisioning with the fine-grained token exported as `GH_TOKEN`. The hook prefers `GH_TOKEN` over the account-wide GitHub CLI login and writes the tighter credential into the ToolServer.
+
+For a token supplied by your secret manager, limit it to the provisioning
+process instead of saving it in the repository or azd environment:
+
+```powershell
+$env:GH_TOKEN = "<fine-grained-token>"
+azd up
+Remove-Item Env:GH_TOKEN
+```
+
+```bash
+GH_TOKEN="<fine-grained-token>" azd up
+```
 
 macOS or Linux (bash):
 

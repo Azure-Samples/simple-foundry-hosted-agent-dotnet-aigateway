@@ -7,7 +7,7 @@ Env.NoClobber().TraversePath().Load();
 var builder = WebApplication.CreateBuilder(args);
 var credential = DailyRepoDigestAgent.CreateAzureCredential(builder.Configuration);
 
-builder.Services.AddFoundryResponses(DailyRepoDigestAgent.Build(builder.Configuration));
+builder.AddFoundryResponses(DailyRepoDigestAgent.Build(builder.Configuration));
 builder.Services.AddFoundryToolboxes(
     credential,
     DailyRepoDigestAgent.ToolboxName(builder.Configuration));

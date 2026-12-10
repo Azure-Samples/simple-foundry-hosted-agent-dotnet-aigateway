@@ -61,6 +61,10 @@ for extension in sh ps1; do
     echo "PowerShell is required to validate authentication hook parity." >&2
     exit 1
   fi
+  next_steps="$(run_helper "$extension" "$repo_root/infra/scripts/show-next-steps.$extension")"
+  grep -Fq 'azd ai agent invoke "Create a concise daily repo digest for microsoft/agent-framework."' <<< "$next_steps"
+  grep -Fq 'azd ai agent invoke "Create a concise daily repo digest for microsoft/agent-framework."' "$repo_root/README.md"
+  grep -Fq "show-next-steps.$extension" "$repo_root/azure.yaml"
   case_dir="$test_dir/$extension"
   mkdir "$case_dir"
   (

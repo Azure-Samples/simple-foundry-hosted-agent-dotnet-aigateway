@@ -66,6 +66,9 @@ jobs:
       - name: Build container image
         run: docker build --tag simple-foundry-hosted-agent-dotnet-aigateway:ci -f agent/Dockerfile agent
 
+      - name: Check local and hosted container readiness
+        run: bash tests/test-container-startup.sh
+
   windows-hooks:
     runs-on: windows-latest
     steps:
