@@ -15,10 +15,12 @@ fail() {
 assert_contains() {
   local file="$1"
   local expected="$2"
-  grep -Fq "$expected" "$file" || {
+  # PowerShell wraps exception text and adds ANSI styling at different terminal widths.
+  if ! sed -E $'s/\033\\[[0-9;]*m//g; s/^[[:space:]]*\\|[[:space:]]*//' "$file" |
+    tr '\r\n' '  ' | tr -s '[:space:]' ' ' | grep -Fq "$expected"; then
     head -40 "$file" >&2
     fail "expected '$expected' in $file"
-  }
+  fi
 }
 
 assert_not_contains() {
