@@ -181,6 +181,11 @@ The Bicep layout separates model, hosted-agent, and gateway resources:
 
 Module responsibilities are documented in [`infra/README.md`](../infra/README.md) and each module's README.
 
+The scheduled digest uses `azure.ai.routines` 1.0 or later. Its GA manifest
+fields are `action.agentName`, `triggers.default.cronExpression`, and
+`triggers.default.timeZone`. CI validates the routine offline in a temporary
+project before deployment.
+
 The gateway resource is `Microsoft.ApiManagement/aigateways@2026-11-01`, with `Standard` SKU, system-assigned identity, and default `properties: {}` unless backend subnet integration is configured. It is not a `Microsoft.ApiManagement/service` resource. Its existing `workspaces/default` resource is the parent for telemetry exporters, model providers and their catalog models, aliases, and ToolServers. All Gateway resources and configuration hooks use the `2026-11-01` GA API. Providers use `modelProviderType`, `foundry.endpoint.url`, and top-level `authentication.managedIdentity`; ToolServers use `toolServerType` and per-endpoint `mode`, `mcp.endpoint.url`, and `authentication.headers`. The templates create no runtime API keys and do not set an unsupported local-auth property. Foundry ARM API versions, catalog model versions, and the MCP protocol version are independent and unchanged.
 
 The service-managed built-in subscription is separate from sample provisioning.
