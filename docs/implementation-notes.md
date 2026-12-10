@@ -276,6 +276,17 @@ The Docker image uses a .NET 10 SDK build stage and a .NET 10 ASP.NET runtime st
 
 ## Testing
 
+Run `bash scripts/check-sample-hygiene.sh` before opening or updating a PR.
+It audits direct and transitive packages, reports deprecated packages, validates
+both azd schemas offline, and checks public feed and PowerShell rules. See the
+[maintenance skill](../.github/skills/sample-maintenance/SKILL.md) for local
+package-source selection and update commands.
+
+CI runs the same check for PRs, pushes to `main`, and every Monday at 15:00 UTC.
+Dependabot opens grouped weekly updates for NuGet, Docker, and GitHub Actions.
+Weekly runs begin once this workflow is on the default branch. Configure branch
+protection to require `validate` and `windows-hooks` before merging.
+
 `tests/FoundryHostedAgent.AIGateway.Tests/GitHubMcpMiddlewareTests.cs` covers:
 
 - argument normalization

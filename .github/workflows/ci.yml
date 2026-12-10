@@ -5,6 +5,9 @@ on:
     branches:
       - main
   pull_request:
+  schedule:
+    - cron: '0 15 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,33 +34,16 @@ jobs:
       - name: Set up azd
         uses: Azure/setup-azd@413f112a14d9b57e38ed09d704c451124cd4ff08 # v2
 
-      - name: Validate agent definition
-        run: |
-          azd ext install microsoft.foundry
-          azd env new ci --no-prompt
-          azd env set FOUNDRY_PROJECT_ENDPOINT https://example.invalid/api/projects/ci
-          azd env set TOOLBOX_ENDPOINT https://example.invalid/api/projects/ci
-          azd ai agent doctor --local-only | tee "$RUNNER_TEMP/agent-doctor.log"
-          grep -Fq '(✓) agent definition valid (per service)' "$RUNNER_TEMP/agent-doctor.log"
-
-      - name: Validate routine definition
-        run: |
-          azd ext install azure.ai.routines --no-prompt
-          routine_dir="$(mktemp -d)"
-          trap 'rm -rf "$routine_dir"' EXIT
-          cp azure.yaml "$routine_dir/azure.yaml"
-          ruby -ryaml -e '
-            routine = YAML.load_file("azure.yaml").fetch("services").fetch("daily-repo-digest")
-            routine.delete("host")
-            routine.delete("uses")
-            File.write(ARGV[0], YAML.dump(routine))
-          ' "$routine_dir/routine.yaml"
-          azd ai routine add check-routine --file "$routine_dir/routine.yaml" -C "$routine_dir" --no-prompt
-
       - name: Set up .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
+
+      - name: Check sample hygiene
+        run: |
+          azd ext install microsoft.foundry --no-prompt
+          azd ext install azure.ai.routines --no-prompt
+          bash scripts/check-sample-hygiene.sh
 
       - name: Install Bicep
         run: az bicep install
@@ -72,6 +58,7 @@ jobs:
           bash tests/test-apim-lifecycle.sh
           bash tests/test-ai-gateway-model-registration.sh
           bash tests/test-entra-auth.sh
+          bash tests/test-sample-hygiene.sh
 
       - name: Run .NET unit tests
         run: dotnet test FoundryHostedAgent.AIGateway.slnx --configuration Release --verbosity normal
