@@ -2,6 +2,24 @@ targetScope = 'resourceGroup'
 
 param location string
 param gatewayLocation string = location
+@allowed([
+  ''
+  'eastus'
+  'eastus2'
+  'westus'
+  'westus2'
+  'westus3'
+  'westcentralus'
+  'centralus'
+  'southcentralus'
+  'swedencentral'
+  'japaneast'
+  'westeurope'
+  'northeurope'
+  'uksouth'
+])
+@description('Optional region for gateway Application Insights and Log Analytics. Must support Microsoft.Monitor/accounts. Existing monitoring resources cannot move regions.')
+param monitoringLocation string = ''
 param gatewayName string
 param tags object = {}
 param enableMonitoring bool = false
@@ -32,6 +50,63 @@ var aiGatewayApiVersion = '2026-11-01'
 var appInsightsApiVersion = '2020-02-02'
 var logAnalyticsApiVersion = '2023-09-01'
 var telemetryWorkspaceName = 'default'
+// Native OTLP ingestion creates a managed Microsoft.Monitor/accounts resource.
+var supportedMonitoringLocations = [
+  'eastus'
+  'australiacentral'
+  'australiaeast'
+  'australiasoutheast'
+  'austriaeast'
+  'belgiumcentral'
+  'brazilsouth'
+  'canadacentral'
+  'canadaeast'
+  'centralindia'
+  'centralus'
+  'chilecentral'
+  'denmarkeast'
+  'eastasia'
+  'eastus2'
+  'francecentral'
+  'germanywestcentral'
+  'southeastasia3'
+  'indiasouthcentral'
+  'indonesiacentral'
+  'israelcentral'
+  'italynorth'
+  'japaneast'
+  'japanwest'
+  'jioindiacentral'
+  'jioindiawest'
+  'koreacentral'
+  'koreasouth'
+  'malaysiawest'
+  'mexicocentral'
+  'newzealandnorth'
+  'northeurope'
+  'norwayeast'
+  'polandcentral'
+  'southafricanorth'
+  'southcentralus'
+  'southeastasia'
+  'southindia'
+  'spaincentral'
+  'swedencentral'
+  'switzerlandnorth'
+  'taiwannorth'
+  'uaenorth'
+  'uksouth'
+  'ukwest'
+  'westcentralus'
+  'westeurope'
+  'westus'
+  'westus2'
+  'westus3'
+  'eastus2euap'
+  'centraluseuap'
+]
+var defaultMonitoringLocation = contains(supportedMonitoringLocations, gatewayLocation) ? gatewayLocation : 'centralus'
+var effectiveMonitoringLocation = !empty(monitoringLocation) ? monitoringLocation : (contains(supportedMonitoringLocations, location) ? location : defaultMonitoringLocation)
 var aiGatewayModelsUserRoleDefinitionId = 'a6b68e3d-a1f0-4c60-8678-237c050cf4ea'
 var normalizedFoundryEndpoint = endsWith(foundryEndpoint, '/') ? foundryEndpoint : '${foundryEndpoint}/'
 var optionalIpFilterPolicies = empty(allowedCallerCidrRanges)
@@ -83,7 +158,7 @@ module foundryUserRoleAssignments './foundry-user-role.bicep' = [for (foundryRes
 
 resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = if (enableMonitoring) {
   name: logAnalyticsWorkspaceName
-  location: location
+  location: effectiveMonitoringLocation
   tags: tags
   properties: {
     retentionInDays: 30
@@ -98,7 +173,7 @@ resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09
 
 resource gatewayAppInsights 'Microsoft.Insights/components@2020-02-02' = if (enableMonitoring) {
   name: appInsightsName
-  location: location
+  location: effectiveMonitoringLocation
   kind: 'web'
   tags: tags
   properties: {

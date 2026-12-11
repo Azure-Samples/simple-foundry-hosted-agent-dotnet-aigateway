@@ -58,9 +58,18 @@ if [ "${1:-}" = "env" ] && [ "${2:-}" = "get-value" ]; then
       [ "${STUB_NO_GATEWAY_VALUES:-0}" = "0" ] || exit 1
       printf '%s' "${STUB_GATEWAY_NAME:-aigw-abc12345}"
       ;;
-    AI_GATEWAY_LOCATION) printf '%s' "${STUB_GATEWAY_LOCATION:-eastus2}" ;;
+    AI_GATEWAY_LOCATION)
+      [ "${STUB_NO_GATEWAY_LOCATION:-0}" = "0" ] || exit 1
+      printf '%s' "${STUB_GATEWAY_LOCATION:-eastus2}"
+      ;;
+    AZURE_LOCATION) printf '%s' "${STUB_AZURE_LOCATION:-eastus2}" ;;
     *) exit 1 ;;
   esac
+  exit 0
+fi
+if [ "${1:-}" = "env" ] && [ "${2:-}" = "set" ]; then
+  [ "${STUB_FAIL_ENV_SET:-0}" = "0" ] || exit 1
+  printf '%s=%s\n' "$3" "$4" >> "$STUB_STATE_DIR/env-set"
   exit 0
 fi
 exit 1
@@ -118,6 +127,32 @@ if [ "${1:-}" = "account" ] && [ "${2:-}" = "show" ]; then
 fi
 
 if [ "${1:-}" = "resource" ] && [ "${2:-}" = "list" ]; then
+  if [ "${STUB_INVALID_RESOURCE_LIST:-0}" = "1" ]; then
+    echo null
+    exit 0
+  fi
+  if [ "${STUB_FAIL_RESOURCE_LIST:-0}" = "1" ]; then
+    echo "AuthorizationFailed" >&2
+    exit 1
+  fi
+  if [[ "$*" == *"length("* ]]; then
+    printf '%s\n' "$*" >> "$state_dir/quota-query"
+    if [[ "$*" == *"location=='${STUB_QUOTA_LOCATION:-eastus2}'"* ]]; then
+      printf '%s\n' "${STUB_QUOTA_COUNT:-0}"
+    else
+      echo 0
+    fi
+    exit 0
+  fi
+  if [ "$json_output" = "1" ] && [ -n "${STUB_QUOTA_COUNT:-}" ]; then
+    printf '['
+    for ((i=0; i<STUB_QUOTA_COUNT; i++)); do
+      [ "$i" = 0 ] || printf ','
+      printf '{"name":"other-%s","location":"%s"}' "$i" "${STUB_QUOTA_LOCATION:-eastus2}"
+    done
+    printf ']\n'
+    exit 0
+  fi
   if [ "$(read_state live 0)" = "1" ] && [ "${STUB_DISCOVERY_ENABLED:-0}" = "1" ]; then
     if [ "$json_output" = "1" ]; then
       printf '[{"name":"unrelated","resourceGroup":"rg-unrelated","tags":{"azd-env-name":"other"},"sku":{"name":"Standard"}},{"name":"%s","resourceGroup":"%s","location":"%s","tags":{"azd-env-name":"%s"},"sku":{"name":"%s"}}]\n' \
@@ -294,7 +329,7 @@ run_lifecycle() {
     AZURE_SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000001 \
     AI_GATEWAY_RESOURCE_GROUP=rg-tues-abc12345-gateway \
     AI_GATEWAY_NAME=aigw-abc12345 \
-    AI_GATEWAY_LOCATION=eastus2 \
+    AI_GATEWAY_LOCATION="${TEST_GATEWAY_LOCATION-eastus2}" \
     APIM_LIFECYCLE_STATE_FILE="$native_marker_file" \
     APIM_LIFECYCLE_POLL_INITIAL_SECONDS=0 \
     APIM_LIFECYCLE_POLL_MAX_SECONDS=0 \
@@ -314,7 +349,7 @@ run_lifecycle_without_gateway_values() {
     STUB_GROUP_OWNER="${STUB_GROUP_OWNER:-tues}" \
     AZURE_ENV_NAME=tues \
     AZURE_SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000001 \
-    AI_GATEWAY_LOCATION=eastus2 \
+    AI_GATEWAY_LOCATION="${TEST_GATEWAY_LOCATION-eastus2}" \
     APIM_LIFECYCLE_STATE_FILE="$native_marker_file" \
     APIM_LIFECYCLE_POLL_INITIAL_SECONDS=0 \
     APIM_LIFECYCLE_POLL_MAX_SECONDS=0 \
@@ -343,6 +378,80 @@ run_lifecycle prepare
 assert_file_value "$case_dir/live" 1
 [ ! -f "$case_dir/delete_count" ] || fail "healthy gateway was deleted"
 assert_contains "$output_file" "Preserving healthy environment-owned AI Gateway"
+
+for application_location in westus japaneast northcentralus; do
+  new_case "preserve-old-$application_location"
+  printf '1' > "$case_dir/live"
+  export STUB_NO_GATEWAY_LOCATION=1 TEST_GATEWAY_LOCATION="" STUB_AZURE_LOCATION="$application_location"
+  run_lifecycle prepare
+  assert_file_value "$case_dir/env-set" "AI_GATEWAY_LOCATION=eastus2"
+  assert_file_value "$case_dir/live" 1
+  unset STUB_NO_GATEWAY_LOCATION TEST_GATEWAY_LOCATION STUB_AZURE_LOCATION
+done
+
+new_case preserve-discovered-region
+printf '1' > "$case_dir/live"
+export STUB_NO_GATEWAY_LOCATION=1 TEST_GATEWAY_LOCATION="" STUB_DISCOVERY_ENABLED=1 STUB_GATEWAY_LOCATION=swedencentral
+run_lifecycle_without_gateway_values prepare
+assert_file_value "$case_dir/env-set" "AI_GATEWAY_LOCATION=swedencentral"
+unset STUB_NO_GATEWAY_LOCATION TEST_GATEWAY_LOCATION STUB_DISCOVERY_ENABLED STUB_GATEWAY_LOCATION
+
+new_case preserve-region-before-recovery
+printf '1' > "$case_dir/live"
+printf 'Failed' > "$case_dir/provisioning_state"
+export STUB_NO_GATEWAY_LOCATION=1 TEST_GATEWAY_LOCATION=""
+run_lifecycle prepare
+assert_file_value "$case_dir/env-set" "AI_GATEWAY_LOCATION=eastus2"
+assert_file_value "$case_dir/delete_count" 1
+unset STUB_NO_GATEWAY_LOCATION TEST_GATEWAY_LOCATION
+
+new_case preserve-region-save-fails
+printf '1' > "$case_dir/live"
+export STUB_NO_GATEWAY_LOCATION=1 TEST_GATEWAY_LOCATION="" STUB_FAIL_ENV_SET=1
+if run_lifecycle prepare; then fail "failed region persistence was ignored"; fi
+assert_contains "$error_file" "could not preserve the existing AI Gateway region"
+[ ! -f "$case_dir/delete_count" ] || fail "gateway was deleted before its region was saved"
+unset STUB_NO_GATEWAY_LOCATION TEST_GATEWAY_LOCATION STUB_FAIL_ENV_SET
+
+for mapping in eastus:eastus eastus2:eastus2 swedencentral:swedencentral northcentralus:westcentralus westus:westus2 japaneast:eastus2; do
+  new_case "regional-limit-${mapping%%:*}"
+  export STUB_NO_GATEWAY_LOCATION=1 TEST_GATEWAY_LOCATION="" STUB_AZURE_LOCATION="${mapping%%:*}"
+  export STUB_QUOTA_LOCATION="${mapping#*:}" STUB_QUOTA_COUNT=5
+  if run_lifecycle_without_gateway_values prepare; then fail "regional gateway limit was ignored"; fi
+  assert_contains "$error_file" "region ${mapping#*:} already has 5 AI Gateways"
+  assert_contains "$error_file" "azd env set AI_GATEWAY_LOCATION <supported-region>"
+  unset STUB_NO_GATEWAY_LOCATION TEST_GATEWAY_LOCATION STUB_AZURE_LOCATION STUB_QUOTA_LOCATION STUB_QUOTA_COUNT
+done
+
+new_case regional-limit-override
+export TEST_GATEWAY_LOCATION=westus3 STUB_QUOTA_COUNT=5 STUB_QUOTA_LOCATION=eastus2
+run_lifecycle_without_gateway_values prepare
+unset TEST_GATEWAY_LOCATION STUB_QUOTA_COUNT STUB_QUOTA_LOCATION
+
+new_case regional-limit-read-fails
+export STUB_FAIL_RESOURCE_LIST=1
+if run_lifecycle prepare; then fail "failed regional limit read was ignored"; fi
+assert_contains "$error_file" "could not check the regional AI Gateway limit"
+unset STUB_FAIL_RESOURCE_LIST
+
+new_case regional-limit-invalid-response
+export STUB_INVALID_RESOURCE_LIST=1
+if run_lifecycle prepare; then fail "invalid regional limit response was accepted"; fi
+assert_contains "$error_file" "Azure returned an invalid regional AI Gateway"
+unset STUB_INVALID_RESOURCE_LIST
+
+new_case regional-limit-not-full
+export STUB_QUOTA_COUNT=4
+run_lifecycle_without_gateway_values prepare
+unset STUB_QUOTA_COUNT
+
+new_case existing-gateway-at-limit
+printf '1' > "$case_dir/live"
+export STUB_QUOTA_COUNT=5
+run_lifecycle prepare
+[ ! -f "$case_dir/quota-query" ] || fail "existing gateway was treated as a new gateway"
+[ ! -f "$case_dir/env-set" ] || fail "explicit gateway location was overwritten"
+unset STUB_QUOTA_COUNT
 
 new_case failed-owned-discovered
 printf '1' > "$case_dir/live"

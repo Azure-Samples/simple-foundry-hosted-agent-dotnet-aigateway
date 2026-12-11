@@ -231,6 +231,30 @@ The Bicep layout separates model, hosted-agent, and gateway resources:
 
 Module responsibilities are documented in [`infra/README.md`](../infra/README.md) and each module's README.
 
+### Deployment regions
+
+Foundry, its Log Analytics-based Application Insights, storage, and ACR use
+`AZURE_LOCATION`. The gateway defaults to the same region for `eastus`, `eastus2`,
+and `swedencentral`, with mappings `northcentralus` to `westcentralus`, `westus`
+to `westus2`, and `japaneast` to `eastus2`. `AI_GATEWAY_LOCATION` binds the
+`aiGatewayLocation` infrastructure parameter and overrides this mapping.
+
+Gateway Application Insights enables Azure Monitor workspace ingestion for
+native OTLP. Its managed `Microsoft.Monitor/accounts` resource does not support
+`northcentralus`. Gateway monitoring therefore keeps the application region
+where supported, otherwise uses a supported gateway region, otherwise `centralus`.
+Both gateway Application Insights and its Log Analytics workspace use this
+monitoring region. Foundry monitoring does not change.
+
+Before provisioning, the lifecycle hook preserves an existing environment-owned
+gateway's location in `AI_GATEWAY_LOCATION` when no override is saved or supplied.
+This keeps older environments that used `eastus2` from attempting an immutable
+location change. Supported existing monitoring locations are also unchanged.
+For a new gateway, the hook checks the regional subscription count and stops at
+five with an `azd env set AI_GATEWAY_LOCATION <supported-region>` hint. Failure
+to read the count is reported before provisioning. Choose an available region
+and rerun `azd up`; do not change the location of an existing gateway.
+
 The scheduled digest uses `azure.ai.routines` 1.0 or later. Its GA manifest
 fields are `action.agentName`, `triggers.default.cronExpression`, and
 `triggers.default.timeZone`. CI validates the routine offline in a temporary

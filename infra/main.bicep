@@ -19,10 +19,11 @@ param environmentName string = 'dailydigest'
   'swedencentral'
   'japaneast'
 ])
-@description('Routines-supported Azure region for Foundry, storage, ACR, and monitoring resources.')
+@description('Routines-supported Azure region for Foundry, storage, ACR, and hosted-agent monitoring.')
 param location string
 
 @allowed([
+  ''
   'westus2'
   'westus3'
   'eastus'
@@ -30,8 +31,8 @@ param location string
   'swedencentral'
   'eastus2'
 ])
-@description('Azure region for the Microsoft.ApiManagement/aigateways resource.')
-param aiGatewayLocation string = 'eastus2'
+@description('Optional AI Gateway region. Defaults to the application region where supported, otherwise a mapped supported region.')
+param aiGatewayLocation string = ''
 
 @description('Optional Azure AD user or service principal object ID for development access.')
 param principalId string = ''
@@ -155,6 +156,15 @@ param secondaryModelName string = 'gpt-6-sol'
 param secondaryModelVersion string = '2026-09-22'
 
 var resourceToken = take(toLower(uniqueString(subscription().id, environmentName, location)), 8)
+var aiGatewayRegionMapping = {
+  eastus: 'eastus'
+  eastus2: 'eastus2'
+  swedencentral: 'swedencentral'
+  northcentralus: 'westcentralus'
+  westus: 'westus2'
+  japaneast: 'eastus2'
+}
+var effectiveAiGatewayLocation = !empty(aiGatewayLocation) ? aiGatewayLocation : aiGatewayRegionMapping[location]
 var environmentLabel = toLower(environmentName)
 var tags = { 'azd-env-name': environmentName }
 var effectiveGatewayResourceGroupName = !empty(gatewayResourceGroupName) ? gatewayResourceGroupName : 'rg-${environmentLabel}-${resourceToken}-gateway'
@@ -270,7 +280,7 @@ module aiGateway './ai-gateway/main.bicep' = {
   scope: gatewayRg
   params: {
     location: location
-    gatewayLocation: aiGatewayLocation
+    gatewayLocation: effectiveAiGatewayLocation
     gatewayName: effectiveAiGatewayName
     foundryAgentsResourceGroupName: foundryAgentsRg.name
     foundryAgentsAccountName: foundryAgents.outputs.aiServicesName
@@ -411,7 +421,7 @@ output GITHUB_REPOSITORY string = githubRepository
 output TOOLBOX_NAME string = 'repo-digest-tools'
 output ENABLE_AI_GATEWAY bool = true
 output AI_GATEWAY_NAME string = effectiveAiGatewayName
-output AI_GATEWAY_LOCATION string = aiGatewayLocation
+output AI_GATEWAY_LOCATION string = effectiveAiGatewayLocation
 output AI_GATEWAY_RESOURCE_ID string = aiGateway.outputs.apimGatewayId
 output AI_GATEWAY_MODEL_ALIAS_IDS array = aiGateway.outputs.modelAliasIds
 output AI_GATEWAY_DEFAULT_MODEL_ALIAS_NAME string = aiGateway.outputs.defaultModelAliasName
