@@ -38,6 +38,24 @@ dotnet restore
 
 The postprovision hook uses your active `gh` login for the GitHub ToolServer. You do not need to copy a token. The CLIs report missing authentication.
 
+Foundry stays in the region you select. AI Gateway uses that region for `eastus`,
+`eastus2`, and `swedencentral`; it maps `northcentralus` to `westcentralus`,
+`westus` to `westus2`, and `japaneast` to `eastus2`. Gateway monitoring keeps the
+selected region where Azure Monitor workspaces are supported, otherwise it uses
+the gateway region. Foundry's separate Application Insights stays in the selected region.
+Existing environments retain their gateway and monitoring regions on redeploy.
+
+If the gateway region has reached the five-gateway subscription limit, choose
+another supported region before retrying:
+
+```powershell
+azd env set AI_GATEWAY_LOCATION westus3
+azd up
+```
+
+Supported gateway overrides are `westus2`, `westus3`, `eastus`, `westcentralus`,
+`swedencentral`, and `eastus2`. An override cannot move an existing gateway.
+
 For multiple GitHub accounts, select the login before deployment.
 
 PowerShell:

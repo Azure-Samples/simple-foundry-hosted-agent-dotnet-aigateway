@@ -3,7 +3,6 @@ set -euo pipefail
 umask 077
 
 AI_GATEWAY_API_VERSION="2026-11-01"
-DEFAULT_AI_GATEWAY_LOCATION="eastus2"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 poll_initial_seconds="${APIM_LIFECYCLE_POLL_INITIAL_SECONDS:-5}"
@@ -75,6 +74,31 @@ first_value() {
 
 normalize_location() {
   printf '%s' "$1" | tr -d ' ' | tr '[:upper:]' '[:lower:]'
+}
+
+default_gateway_location() {
+  case "$(normalize_location "$1")" in
+    northcentralus) printf 'westcentralus' ;;
+    westus) printf 'westus2' ;;
+    eastus|swedencentral) normalize_location "$1" ;;
+    *) printf 'eastus2' ;;
+  esac
+}
+
+check_regional_gateway_limit() {
+  [ "$mode" = prepare ] || return 0
+  local count
+  if ! count="$(az resource list --subscription "$subscription_id" \
+    --resource-type Microsoft.ApiManagement/aigateways \
+    --query "length([?location=='${gateway_location}'])" -o tsv)"; then
+    fail "could not check the regional AI Gateway limit; check Azure CLI authentication and subscription resource read access."
+  fi
+  case "$count" in
+    ''|*[!0-9]*) fail "Azure returned an invalid regional AI Gateway count." ;;
+  esac
+  if [ "$count" -ge 5 ]; then
+    fail "region ${gateway_location} already has ${count} AI Gateways (limit 5). Run 'azd env set AI_GATEWAY_LOCATION <supported-region>' to select another region, then rerun 'azd up'."
+  fi
 }
 
 now_epoch() {
@@ -360,6 +384,12 @@ validate_live_ownership() {
     fail "refusing ${resource_group}/${gateway_name}; expected azd-env-name=${environment_name} but found ${live_owner:-missing}."
   if [ -n "$live_location" ] && [ "$live_location" != "null" ]; then
     gateway_location="$(normalize_location "$live_location")"
+    if [ "$mode" = prepare ] && [ -z "$configured_gateway_location" ]; then
+      azd env set AI_GATEWAY_LOCATION "$gateway_location" ||
+        fail "could not preserve the existing AI Gateway region in the azd environment."
+      configured_gateway_location="$gateway_location"
+      echo "Preserving existing AI Gateway region ${gateway_location}."
+    fi
   fi
 }
 
@@ -446,11 +476,13 @@ gateway_name="$(first_value \
   "${AI_GATEWAY_NAME:-}" \
   "$(azd_value AI_GATEWAY_NAME)" \
   "$(marker_value gateway_name)")"
-gateway_location="$(first_value \
+configured_gateway_location="$(first_value \
   "${AI_GATEWAY_LOCATION:-}" \
-  "$(azd_value AI_GATEWAY_LOCATION)" \
+  "$(azd_value AI_GATEWAY_LOCATION)")"
+gateway_location="$(first_value \
+  "$configured_gateway_location" \
   "$(marker_value location)" \
-  "$DEFAULT_AI_GATEWAY_LOCATION")"
+  "$(default_gateway_location "$(first_value "${AZURE_LOCATION:-}" "$(azd_value AZURE_LOCATION)")")")"
 gateway_location="$(normalize_location "$gateway_location")"
 marker_state="$(marker_value state)"
 marker_action_epoch="$(marker_value action_epoch)"
@@ -460,6 +492,7 @@ recent_failure_id=""
 if [ -z "$resource_group" ] || [ -z "$gateway_name" ]; then
   if ! discover_live_gateway; then
     if ! find_recent_identity_failure; then
+      check_regional_gateway_limit
       echo "No existing or recently failed AI Gateway belongs to azd environment ${environment_name}; no lifecycle cleanup is needed."
       exit 0
     fi
@@ -480,6 +513,7 @@ if load_live_record; then
 else
   status=$?
   [ "$status" -eq 4 ] || exit "$status"
+  check_regional_gateway_limit
 fi
 
 if [ "$live_exists" = true ]; then

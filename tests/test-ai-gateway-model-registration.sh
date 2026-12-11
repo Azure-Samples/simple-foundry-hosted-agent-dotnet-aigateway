@@ -118,6 +118,109 @@ az bicep build \
   --outfile "$compiled_root_template" \
   >/dev/null
 
+ruby -rjson -rstrscan - "$compiled_root_template" "$compiled_template" "$repo_root/infra/main.parameters.json" <<'RUBY'
+# Evaluate only the ARM expression functions used by region selection, offline.
+class RegionTemplate
+  def initialize(template, parameters)
+    @template, @parameters = template, parameters
+  end
+
+  def value(input)
+    return input unless input.is_a?(String) && input.start_with?('[')
+    scanner = StringScanner.new(input[1...-1])
+    result = expression(scanner)
+    raise "Unparsed ARM expression: #{scanner.rest}" unless scanner.eos?
+    result
+  end
+
+  def expression(scanner)
+    scanner.skip(/\s*/)
+    if scanner.scan(/'((?:[^']|'')*)'/)
+      result = scanner[1].gsub("''", "'")
+    else
+      name = scanner.scan(/[a-zA-Z]+/) or raise "Expected function: #{scanner.rest}"
+      raise "Expected (" unless scanner.scan(/\(/)
+      args = []
+      loop do
+        args << expression(scanner)
+        scanner.skip(/\s*/)
+        break if scanner.scan(/\)/)
+        raise "Expected comma" unless scanner.scan(/,\s*/)
+      end
+      result = case name
+               when 'parameters'
+                 @parameters.fetch(args[0]) { value(@template.fetch('parameters').fetch(args[0]).fetch('defaultValue')) }
+               when 'variables' then value(@template.fetch('variables').fetch(args[0]))
+               when 'empty' then args[0].empty?
+               when 'not' then !args[0]
+               when 'if' then args[0] ? args[1] : args[2]
+               when 'contains' then args[0].include?(args[1])
+               else raise "Unsupported region function: #{name}"
+               end
+    end
+    while scanner.scan(/\[/)
+      key = expression(scanner)
+      raise "Expected ]" unless scanner.scan(/\]/)
+      result = result.fetch(key)
+    end
+    result
+  end
+end
+
+def check(actual, expected)
+  raise "Expected #{expected.inspect}, got #{actual.inspect}" unless actual == expected
+end
+
+root, standalone, bindings = ARGV.map { |path| JSON.parse(File.read(path)) }
+gateway_module = root.fetch('resources').find { |r| r.dig('properties', 'parameters', 'gatewayLocation') }
+agent_module = root.fetch('resources').find { |r| r.dig('properties', 'parameters', 'containerRegistryName') }
+check(bindings.dig('parameters', 'aiGatewayLocation', 'value'), '${AI_GATEWAY_LOCATION}')
+check(root.dig('parameters', 'aiGatewayLocation', 'defaultValue'), '')
+check(root.dig('parameters', 'location', 'allowedValues').sort,
+      %w[eastus eastus2 westus northcentralus swedencentral japaneast].sort)
+
+mapping = { 'eastus' => 'eastus', 'eastus2' => 'eastus2', 'swedencentral' => 'swedencentral',
+            'northcentralus' => 'westcentralus', 'westus' => 'westus2', 'japaneast' => 'eastus2' }
+mapping.each do |location, expected_gateway|
+  ['', 'westus3'].each do |override|
+    evaluator = RegionTemplate.new(root, 'location' => location, 'aiGatewayLocation' => override)
+    gateway_location = evaluator.value(gateway_module.dig('properties', 'parameters', 'gatewayLocation', 'value'))
+    check(gateway_location, override.empty? ? expected_gateway : override)
+    check(evaluator.value(root.dig('outputs', 'AI_GATEWAY_LOCATION', 'value')), gateway_location)
+    application_location = evaluator.value(gateway_module.dig('properties', 'parameters', 'location', 'value'))
+    gateway = RegionTemplate.new(standalone, 'location' => application_location, 'gatewayLocation' => gateway_location)
+    expected_monitoring = location == 'northcentralus' ? gateway_location : location
+    standalone.fetch('resources').select { |r| %w[Microsoft.Insights/components Microsoft.OperationalInsights/workspaces].include?(r['type']) }.each do |resource|
+      check(gateway.value(resource.fetch('location')), expected_monitoring)
+    end
+    agent_location = evaluator.value(agent_module.dig('properties', 'parameters', 'location', 'value'))
+    agent_template = agent_module.dig('properties', 'template')
+    agent = RegionTemplate.new(agent_template, 'location' => agent_location)
+    agent_template.fetch('resources').select { |r| r['type'] == 'Microsoft.Insights/components' }.each do |resource|
+      check(agent.value(resource.fetch('location')), location)
+      check(resource.dig('properties', 'IngestionMode'), 'LogAnalytics')
+    end
+  end
+end
+
+%w[northcentralus unknown-region].each do |location|
+  gateway = RegionTemplate.new(standalone, 'location' => location)
+  check(gateway.value("[variables('effectiveMonitoringLocation')]"), 'centralus')
+end
+%w[eastus eastus2 westus swedencentral japaneast].each do |location|
+  gateway = RegionTemplate.new(standalone, 'location' => location, 'gatewayLocation' => 'westus3')
+  check(gateway.value("[variables('effectiveMonitoringLocation')]"), location)
+end
+allowed = standalone.dig('parameters', 'monitoringLocation', 'allowedValues')
+raise 'Unsupported monitoring override allowed' if allowed.include?('northcentralus')
+allowed.reject(&:empty?).each do |override|
+  raise "Unsupported monitoring region #{override}" unless standalone.dig('variables', 'supportedMonitoringLocations').include?(override)
+  gateway = RegionTemplate.new(standalone, 'location' => 'northcentralus', 'monitoringLocation' => override)
+  check(gateway.value("[variables('effectiveMonitoringLocation')]"), override)
+end
+puts 'Monitoring region and gateway mapping regressions passed.'
+RUBY
+
 if ! jq -e '
   [.. | objects | select((.type? // "") | startswith("Microsoft.ApiManagement/aigateways"))
    | select(.apiVersion != "2026-11-01")] | length == 0

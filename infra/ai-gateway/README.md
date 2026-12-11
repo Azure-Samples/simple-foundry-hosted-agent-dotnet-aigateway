@@ -177,6 +177,19 @@ with `AzureMonitorWorkspaceIngestionMode: Enabled`. The property is not yet in
 the Bicep type for `Microsoft.Insights/components@2020-02-02`, so the template
 documents and suppresses BCP037 for that property.
 
+Native OTLP requires a managed `Microsoft.Monitor/accounts` workspace, which
+is not available in `northcentralus`. Both Application Insights and Log Analytics
+keep `location` when it supports that resource type. Otherwise they use
+`gatewayLocation` if supported, then `centralus`. A standalone deployment with
+`location=northcentralus` and no gateway-region override therefore puts monitoring
+in `centralus`. Existing supported monitoring locations do not change on redeploy.
+
+For standalone deployments, `monitoringLocation` optionally selects an explicit
+monitoring region. Bicep validates overrides against `eastus`, `eastus2`, `westus`,
+`westus2`, `westus3`, `westcentralus`, `centralus`, `southcentralus`,
+`swedencentral`, `japaneast`, `westeurope`, `northeurope`, and `uksouth`.
+Do not change this parameter to move existing monitoring resources.
+
 The `azd` postprovision hook configures native OpenTelemetry monitoring after
 Application Insights has created its managed DCR/DCE and OTLP endpoints:
 
